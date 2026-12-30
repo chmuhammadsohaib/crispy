@@ -104,12 +104,31 @@ commitChanges() {
   asCrispy -C "$1" commit -q --allow-empty -m "Crispy's changes"
 }
 
+# fetchCommit <folder> <name> <commit> <url>...: the pinned commit from the first address that has it, twice around. A
+# mirror is as good as the original: git checks what it gets against the commit's hash.
+fetchCommit() {
+  local dir="$1" name="$2" commit="$3" url try log="$logs/fetch-$2.log"; shift 3
+  mkdir -p "$logs"; : > "$log"
+  for try in 1 2; do
+    for url in "$@"; do
+      echo "== $url" >> "$log"
+      curl -fsSL --connect-timeout 20 --max-time 60 -o /dev/null "$url/info/refs?service=git-upload-pack" 2>> "$log" ||
+        { note "$name: $url doesn't answer (try $try)"; continue; }
+      git -C "$dir" remote set-url origin "$url"
+      git -C "$dir" fetch --depth 1 --filter=blob:none origin "$commit" >> "$log" 2>&1 &&
+        git -C "$dir" checkout -f "$commit" >> "$log" 2>&1 && return
+      note "$name: $url failed (try $try)"
+    done
+  done
+  tail -5 "$log" >&2; die "could not download $name (log: $log)"
+}
+
 # One source at its pinned commit with our changes: <name>/changes.patch (changed files) and <name>/files (new files).
 # The result is committed in the local clone, on top of a tag with the upstream version, so that each part names the
 # exact source it was built from (v2.7.1-1-g<hash>): caches of compiled shaders and x86 code are kept by that name.
 # Done again only when the pin or the changes differ from what the tree has.
 fetch() {
-  local name="$1" url="$2" commit="$3" tag="$4" dir="$src/$1" ours="$here/upstream/$1" stamp sub
+  local name="$1" url="$2" commit="$3" tag="$4" mirror="${5:-}" dir="$src/$1" ours="$here/upstream/$1" stamp sub
   stamp="$commit $( [ -d "$ours" ] && cd "$ours" && find . -type f | sort | xargs shasum | shasum | cut -d' ' -f1 || true)"
   if [ "$(cat "$dir/.git/crispy-stamp" 2>/dev/null)" = "$stamp" ]; then note "source: $name is current"; return; fi
   mkdir -p "$dir"
@@ -120,9 +139,8 @@ fetch() {
     [ -z "$(folders "$name")" ] || git -C "$dir" sparse-checkout set $(folders "$name")
   fi
   git -C "$dir" remote set-url origin "$url"
-  git -C "$dir" cat-file -e "$commit^{commit}" 2>/dev/null ||
-    quiet "fetch-$name" git -C "$dir" fetch --depth 1 --filter=blob:none origin "$commit"
-  quiet "checkout-$name" git -C "$dir" checkout -f "$commit"
+  # shellcheck disable=SC2086 # the mirror is optional
+  git -C "$dir" checkout -q -f "$commit" 2>/dev/null || fetchCommit "$dir" "$name" "$commit" "$url" $mirror
   git -C "$dir" clean -q -fd
   if [ -f "$ours/changes.patch" ]; then git -C "$dir" apply --whitespace=nowarn "$ours/changes.patch"; fi
   if [ -d "$ours/files" ]; then cp -R "$ours/files/." "$dir/"; fi
@@ -142,15 +160,15 @@ fetch() {
 }
 
 stepSources() {
-  local name url commit version
-  while read -r name url commit version; do
+  local name url commit version mirror
+  while read -r name url commit version mirror; do
     case "$name" in ""|"#"*) continue ;; esac
     case "$name" in
       wine) version="wine-$version" ;;
       fex) version="FEX-$version" ;;
       *) version="v$version" ;;
     esac
-    fetch "$name" "$url" "$commit" "$version"
+    fetch "$name" "$url" "$commit" "$version" "$mirror"
   done < "$here/upstream/sources.txt"
 }
 
