@@ -1757,7 +1757,7 @@ struct SetupView: View {
 struct CrispyApp: App {
    var body: some Scene {
       WindowGroup("Crispy") {
-         ContentView()
+         RootView()
       }
       .windowStyle(.hiddenTitleBar)
       .windowToolbarStyle(.unified)
@@ -2132,6 +2132,8 @@ enum CrispyMain {
       let args = CommandLine.arguments
       // The helper every run starts through (Processes.swift): runs the wrapper and exits with its status
       if args.count > 2 && args[1] == "--run-group" { exit(RunGroup.main(Array(args[2...]))) }
+      // `Crispy --setup`: a release's runtime into CRISPY_ROOT without the window (RuntimeSetup.swift)
+      if args.count > 1 && args[1] == "--setup" { exit(RuntimeSetup.main()) }
       // `Crispy --detect <exe...>`: what Auto decides for each executable
       if args.count > 2 && args[1] == "--detect" {
          for path in args[2...] { print("\(path): \(PEImports.describe(.auto, PEImports.detect(URL(fileURLWithPath: path))))") }

@@ -20,6 +20,10 @@ Games that use Streamline load an NGX runtime only if it carries a valid Windows
 certificate on your Mac (`~/Library/Crispy/signing/ngx`) and `crispy.sh` signs crispier-ngx with it. The certificate is
 trusted only inside your bottles, not by macOS, and never leaves the Mac. Its authority's key is deleted right after use.
 
+A release (Crispy.dmg) brings crispier-ngx signed already, with only its root's certificate
+(`~/Library/Crispy/signing/ngx/release-ca.pem`), which `crispy.sh` trusts in each bottle in the same way. No key ships
+with it ([releases](building.md#make-a-release)).
+
 ## crispier-ngx
 
 | Variable | Default | Use |

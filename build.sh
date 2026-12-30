@@ -15,6 +15,8 @@
 #   libs        crispier-ngx (DLSS), crispier-ffx (FSR 3.1) and the NVAPI stub
 #   install     put all of it into the runtime folder, sign it and set up the default bottle
 #   app         build Crispy.app and install it into ~/Applications
+#   release     build/release/Crispy-<commit>.dmg: Crispy.app with the installed runtime inside, to drag into
+#               Applications (not part of the default steps; run it after install)
 #   clean       delete the build folder (the runtime folder stays)
 #
 #   CRISPY_ROOT    the runtime folder (default ~/Library/Crispy)
@@ -300,6 +302,171 @@ stepInstall() {
 }
 
 stepApp() { "$here/app/build.sh"; }
+
+# bundleDylibs <dest> <dir>...: every Homebrew library the Mach-O files under the dirs load (and those load), copied
+# into dest, with each reference pointing at the copy (@loader_path) and the changed files signed again (ad hoc,
+# keeping their entitlements). Links to Homebrew there (Wine's dlopen targets, crispy.sh installTree) become copies.
+bundleDylibs() {
+  local dest="$1"; shift
+  local list="$work/release/macho" f l d name from rel changed
+  # Links to Homebrew (Wine's dlopen targets): real copies, named as the links
+  find "$@" -type l | while IFS= read -r l; do
+    case "$(readlink "$l")" in /opt/homebrew/*|/usr/local/*) ;; *) continue ;; esac
+    f="$(readlink -f "$l")"; rm -f "$l"; cp "$f" "$l"; chmod u+w "$l"
+    echo "$f" >> "$work/release/bundled"
+    install_name_tool -id "@rpath/$(basename "$l")" "$l" 2>/dev/null
+  done
+  machO "$@" > "$list"
+  local i=1
+  while f="$(sed -n "${i}p" "$list")"; [ -n "$f" ]; do
+    i=$((i + 1))
+    changed=""
+    for d in $(otool -L "$f" 2>/dev/null | grep -E '^[[:space:]]+(/opt/homebrew|/usr/local|@rpath)/' | awk '{print $1}' | sort -u); do
+      name="$(basename "$d")" from="$d"
+      # @rpath: only what Homebrew's libraries load that way from each other (brotli), not Wine's own or a file's ID
+      case "$d" in @rpath/*)
+        from="$brewPrefix/lib/$name"
+        [ "$name" != "$(basename "$f")" ] && [ -e "$from" ] || continue ;;
+      esac
+      if [ ! -f "$dest/$name" ]; then
+        cp "$(readlink -f "$from")" "$dest/$name" && chmod u+w "$dest/$name"
+        readlink -f "$from" >> "$work/release/bundled"
+        install_name_tool -id "@rpath/$name" "$dest/$name" 2>/dev/null
+        echo "$dest/$name" >> "$list"
+      fi
+      rel="$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$dest" "$(dirname "$f")")"
+      [ "$rel" = . ] && rel="@loader_path" || rel="@loader_path/$rel"
+      chmod u+w "$f"
+      install_name_tool -change "$d" "$rel/$name" "$f" 2>/dev/null || die "install_name_tool failed on $f"
+      changed=1
+    done
+    [ -z "$changed" ] && [ "$(dirname "$f")" != "$dest" ] && continue
+    codesign -f -s - --preserve-metadata=entitlements "$f" >/dev/null 2>&1 || die "signing $f failed"
+  done
+  rm -f "$list"
+  if machO "$@" | tr '\n' '\0' | xargs -0 otool -L 2>/dev/null | grep -E '^[[:space:]]+(/opt/homebrew|/usr/local)/'; then
+    die "the runtime still loads the Homebrew libraries above"
+  fi
+}
+# The Mach-O files under the dirs, one path a line
+machO() { find "$@" -type f -print0 | xargs -0 file | grep -v "(for architecture" | grep "Mach-O" | cut -d: -f1; }
+
+# homePaths list|replace: over the files named on stdin (NUL-separated), those that name this Mac's home folder, binaries
+# too: as text (8-bit or UTF-16, / or \) and as compilers spell it in symbol names (?1Users?1name). list prints them;
+# replace overwrites the account name in them with as many x, so nothing in a file moves, and prints them.
+homePaths() {
+  MODE="$1" HOME_PATH="$HOME" xargs -0 perl -e '
+    my ($top, $name) = $ENV{HOME_PATH} =~ m{([^/]+)/([^/]+)$}; my $x = "x" x length($name);
+    my $wide = sub { join("", map { "$_\0" } split(//, $_[0])) };
+    my ($wt, $wn, $wx) = map { $wide->($_) } $top, $name, $x; local $/;
+    for my $f (@ARGV) {
+      open(my $in, "<:raw", $f) or next; my $d = <$in>; close($in);
+      my $n = ($d =~ s{(\Q$top\E(?:/|\\{1,2}|\?1))\Q$name\E(?![A-Za-z0-9_-])}{$1$x}g) + ($d =~ s{(\Q$wt\E(?:/\0|(?:\\\0){1,2}))\Q$wn\E}{$1$wx}g);
+      next unless $n;
+      if ($ENV{MODE} eq "replace") { chmod(0200 | (stat($f))[2] & 07777, $f); open(my $out, ">:raw", $f) or die "$f: $!"; print $out $d; close($out); }
+      print "$f\n";
+    }'
+}
+# anonymize <dir>: compilers and configure scripts leave the build folder in what they make, as text no other Mac has a
+# use for. The account name in it goes; changed Mach-O files are signed again.
+anonymize() {
+  local f
+  find "$1" -type f -print0 | homePaths replace | while IFS= read -r f; do
+    case "$(file -b "$f")" in Mach-O*)
+      codesign -f -s - --preserve-metadata=entitlements "$f" >/dev/null 2>&1 || die "signing $f failed" ;;
+    esac
+  done
+}
+
+# releaseLicenses <dir>: the licences of everything in a release, one folder a project, and LIBRARIES.txt, which names
+# the version, licence and source of each Homebrew package bundleDylibs took a library from
+releaseLicenses() {
+  local dir="$1" p f cellar pkg
+  mkdir -p "$dir"
+  cp "$here/LICENSE" "$dir/LICENSE-Crispy.txt"; cp "$here/THIRD_PARTY.md" "$here/upstream/sources.txt" "$dir/"
+  for p in mesa wine fex vkd3d-proton dxvk dlss-sdk; do
+    [ -d "$src/$p" ] || die "no $src/$p for its licence: ./build.sh sources"
+    mkdir -p "$dir/$p"
+    for f in "$src/$p"/LICENSE* "$src/$p"/COPYING* "$src/$p"/AUTHORS "$src/$p"/licenses; do [ ! -e "$f" ] || cp -R "$f" "$dir/$p/"; done
+    [ -n "$(ls "$dir/$p")" ] || die "no licence found in $src/$p"
+  done
+  echo "Libraries built by Homebrew, unmodified except for the paths they load each other from." > "$dir/LIBRARIES.txt"
+  sed -n 's|^\(.*/Cellar/[^/]*/[^/]*\)/.*|\1|p' "$work/release/bundled" | sort -u | while IFS= read -r cellar; do
+    pkg="$(basename "$(dirname "$cellar")")"
+    mkdir -p "$dir/$pkg"
+    for f in "$cellar"/LICEN[CS]E* "$cellar"/COPYING*; do [ ! -e "$f" ] || cp -R "$f" "$dir/$pkg/"; done
+    [ -n "$(ls "$dir/$pkg")" ] || die "no licence found in $cellar"
+    # Homebrew keeps the formula it built the package with
+    printf '\n%s %s\n' "$pkg" "$(basename "$cellar")" >> "$dir/LIBRARIES.txt"
+    cp "$cellar/.brew/$pkg.rb" "$dir/$pkg/formula.rb"
+    grep -m1 -E '^  license' "$cellar/.brew/$pkg.rb" | sed 's/^ */  /' >> "$dir/LIBRARIES.txt" || true
+    grep -m1 -E '^  url' "$cellar/.brew/$pkg.rb" | sed 's/^ */  source: /; s/url //' >> "$dir/LIBRARIES.txt" || true
+  done
+}
+
+# A release: Crispy.app with the runtime this build installed (crispy.sh, Wine with FEX, Crispier, the libraries, the
+# test programs) in Contents/Resources/runtime, which the app copies into ~/Library/Crispy at its first launch
+# (app/Sources/RuntimeSetup.swift), in a disk image with a link to Applications. crispier-ngx goes in signed by a
+# certificate made for releases (build/release-signing); only the root's certificate ships, never a key.
+stepRelease() {
+  local rel="$work/release" app rt commit dll d="$work/release-signing" dmg
+  [ -x "$root/crispy.sh" ] && [ -x "$root/install/bin/wine" ] && [ -f "$root/lib/crispier-ngx/nvngx.dll" ] ||
+    die "no runtime in $root to release: ./build.sh first"
+  command -v osslsigncode >/dev/null || die "osslsigncode is missing (brew install osslsigncode)"
+  commit="$(git -C "$here" rev-parse --short=7 HEAD)"
+  [ -z "$(git -C "$here" status --porcelain)" ] || commit="$commit-dirty"
+  if [ ! -f "$d/leaf.pem" ]; then
+    mkdir -p "$d" && chmod 700 "$d"
+    (
+      cd "$d"; umask 077
+      printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=codeSigning\n' > leaf.cnf
+      openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 7300 -keyout ca.key -out ca.pem -subj "/CN=Crispy release signing CA"
+      openssl req -newkey rsa:3072 -nodes -sha256 -keyout leaf.key -out leaf.csr -subj "/CN=crispier-ngx"
+      openssl x509 -req -sha256 -days 7300 -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -extfile leaf.cnf -out leaf.pem
+      rm -f leaf.csr leaf.cnf ca.key ca.srl
+    ) >/dev/null 2>&1 || die "making the release certificate failed ($d)"
+  fi
+  "$here/app/build.sh" --no-install >/dev/null
+  rm -rf "$rel"; mkdir -p "$rel/dmg"
+  app="$rel/dmg/Crispy.app"
+  ditto "$here/app/build/Crispy.app" "$app"
+  rt="$app/Contents/Resources/runtime"
+  mkdir -p "$rt/signing/ngx"
+  note "copying the runtime from $root"
+  # crispy.sh from this repository (the commit the release is named after); the rest as install put it
+  cp "$here/crispy.sh" "$rt/crispy.sh"
+  for f in install install-fex driver lib tests; do ditto "$root/$f" "$rt/$f"; done
+  rm -rf "$rt/install/include" "$rt/install-fex/include"
+  anonymize "$rt"
+  note "bundling the Homebrew libraries the runtime uses"
+  : > "$rel/bundled"
+  bundleDylibs "$rt/install/lib/wine/aarch64-unix" "$rt/install" "$rt/install-fex"
+  bundleDylibs "$rt/driver" "$rt/driver"
+  releaseLicenses "$rt/licenses"
+  rm -f "$rel/bundled"
+  dll="$rt/lib/crispier-ngx/nvngx.dll"
+  if osslsigncode extract-signature -in "$dll" -out "$rel/sig" >/dev/null 2>&1; then
+    osslsigncode remove-signature -in "$dll" -out "$dll.unsigned" >/dev/null && mv -f "$dll.unsigned" "$dll"
+  fi
+  rm -f "$rel/sig"
+  osslsigncode sign -certs "$d/leaf.pem" -key "$d/leaf.key" -n "Crispier NGX runtime" -h sha256 -in "$dll" -out "$dll.signed" \
+    >/dev/null && mv -f "$dll.signed" "$dll" || die "signing crispier-ngx failed"
+  touch "$rt/lib/crispier-ngx/.signed"
+  cp "$d/ca.pem" "$rt/signing/ngx/release-ca.pem"
+  echo "$commit" > "$rt/.crispy-release"
+  /usr/libexec/PlistBuddy -c "Add :CrispyCommit string $commit" "$app/Contents/Info.plist"
+  find "$app" -type f -print0 | homePaths list > "$rel/named"
+  if [ -s "$rel/named" ]; then head -20 "$rel/named" >&2; die "the files above name this Mac's home folder"; fi
+  rm -f "$rel/named"
+  codesign -f -s - "$app" 2>/dev/null || die "signing Crispy.app failed"
+  ln -s /Applications "$rel/dmg/Applications"
+  dmg="$rel/Crispy-$commit.dmg"
+  note "making $(basename "$dmg")"
+  quiet release-dmg hdiutil create -volname Crispy -srcfolder "$rel/dmg" -fs HFS+ -format ULFO -ov "$dmg"
+  rm -rf "$rel/dmg"
+  shasum -a 256 "$dmg" | sed 's|  .*/|  |' > "$dmg.sha256"
+  note "release: $dmg ($(du -h "$dmg" | cut -f1)), sha256 in $(basename "$dmg").sha256"
+}
 stepClean() { rm -rf "$work"; note "deleted $work"; }
 
 [ $# -gt 0 ] || set -- deps toolchain sources driver wine fex vkd3d dxvk libs install app
@@ -307,7 +474,7 @@ for step in "$@"; do
   case "$step" in
     deps) stepDeps ;; toolchain) stepToolchain ;; sources) stepSources ;; driver) stepDriver ;; wine) stepWine ;;
     fex) stepFex ;; vkd3d) stepVkd3d ;; dxvk) stepDxvk ;; libs) stepLibs ;; install) stepInstall ;; app) stepApp ;;
-    clean) stepClean ;;
+    release) stepRelease ;; clean) stepClean ;;
     -h|--help|help) sed -n '2,/^set -/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown step: $step (./build.sh help)" ;;
   esac

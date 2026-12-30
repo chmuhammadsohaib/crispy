@@ -35,6 +35,7 @@ The Vulkan SDK's `glslangValidator` works in place of the `glslang` package.
 | `libs` | crispier-ngx, crispier-ffx and the NVAPI stub |
 | `install` | Puts everything into the runtime folder, signs it, checks it, and sets up the Default bottle |
 | `app` | Builds Crispy.app and installs it into `~/Applications` |
+| `release` | Makes `build/release/Crispy-<commit>.dmg` from the installed runtime ([below](#make-a-release)); not a default step |
 | `clean` | Deletes `build/` |
 
 Each step can run on its own: `./build.sh driver install` after a change to the driver, for example. Logs are in
@@ -91,8 +92,39 @@ To move to a newer upstream version, change its commit in `upstream/sources.txt`
 no longer applies. **`build.sh sources` resets a checkout whose pin or changes differ from the repository's**, so write
 your changes back first.
 
+## Make a release
+
+```sh
+./build.sh            # or: ./build.sh install, after a change
+./build.sh release
+```
+
+`release` puts Crispy.app into a disk image with a link to Applications, for people who don't build. The app carries the
+runtime in `Contents/Resources/runtime`: this repository's `crispy.sh` and the `install`, `install-fex`, `driver`,
+`lib` and `tests` folders as `install` put them into `CRISPY_ROOT`, plus `licenses`. Build and install from a clean checkout first: the
+image is named after the commit, with `-dirty` when the checkout has changes.
+
+At its first launch, and after an update to a newer release, the app copies the runtime into `~/Library/Crispy`
+(`*.prev` keeps the Wine and FEX it replaced), removes the download's quarantine from it, runs `crispy.sh install` to
+sign Wine's loader copies on that Mac and, when there is no Default bottle yet, `crispy.sh prefix`. Bottles, settings
+and signing keys there stay. A runtime without a release's stamp (`.crispy-release`), one built from source, is never
+replaced. `Crispy --setup` does the same without the window; `CRISPY_NO_SETUP=1` skips it.
+
+crispier-ngx has to be signed for Streamline to load it ([why](libraries.md#signing)), and a Mac without Homebrew has no
+`osslsigncode`. So a release signs it with a certificate made once in `build/release-signing`, ships only that root's
+certificate (`signing/ngx/release-ca.pem`), and `crispy.sh` trusts every `signing/ngx/*ca.pem` in each bottle's root
+store. The private keys never leave the build folder.
+
+Wine and Crispier load some of Homebrew's libraries. `release` copies those next to what loads them, points the
+references at the copies and stops if one still leads to Homebrew. Their licences go into `licenses`
+([third-party software](../THIRD_PARTY.md)).
+
+Compiled files keep the path of the folder they were built in. `release` overwrites the account name in it.
+
+The image's app is signed ad hoc, not by a Developer ID, and isn't notarized: Gatekeeper asks once, as the README says.
+
 ## Uninstall
 
 Copy anything you want to keep out of the bottles, saved games included. Then delete `~/Library/Crispy`,
-`~/Applications/Crispy.app`, `~/Library/Application Support/Crispy`, `~/Library/Caches/Crispy` and
+`Crispy.app` (in `~/Applications`, or `/Applications` for a release), `~/Library/Application Support/Crispy`, `~/Library/Caches/Crispy` and
 `~/Library/Logs/Crispy`.

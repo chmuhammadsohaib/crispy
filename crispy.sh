@@ -181,11 +181,15 @@ place() { cp "$1" "$2.new" && mv -f "$2.new" "$2"; }
 # with a valid Authenticode signature, whatever EnableSignatureOverride says; unsigned, it never loads it, Streamline
 # reports DLSS missing and Dark Ages dies when DLSS is picked in its menu. crispier-ngx is signed with a local certificate
 # (KK_NGX_SIGNING, default signing/ngx, made on this Mac by build.sh) whose root is trusted in this prefix's root
-# store only, never in macOS's. Without the keys or osslsigncode it is
-# placed unsigned, with a warning.
+# store only, never in macOS's. A release (Crispy.dmg) brings it signed already, with only its root's certificate
+# (signing/ngx/release-ca.pem) and a .signed mark next to it. Without either, it is placed unsigned, with a warning.
 ngxSigning="${KK_NGX_SIGNING:-$root/signing/ngx}"
 ngxCanSign() { [ -f "$ngxSigning/leaf.pem" ] && [ -f "$ngxSigning/leaf.key" ] && [ -f "$ngxSigning/ca.pem" ] && command -v osslsigncode >/dev/null; }
-ngxSigned() { local sig="$1.sig-check"; osslsigncode extract-signature -in "$1" -out "$sig" >/dev/null 2>&1; local r=$?; rm -f "$sig"; return $r; }
+# Signed: osslsigncode finds a signature; without osslsigncode (a release on a Mac without Homebrew), the release's copy
+ngxSigned() {
+  if ! command -v osslsigncode >/dev/null; then cmp -s "$1" "$kkNgx" && [ -f "${kkNgx%/*}/.signed" ]; return; fi
+  local sig="$1.sig-check"; osslsigncode extract-signature -in "$1" -out "$sig" >/dev/null 2>&1; local r=$?; rm -f "$sig"; return $r
+}
 # ngxPlace <in.dll> <out.dll>: replace out with in, signed when it can be
 ngxPlace() {
   if ngxSigned "$1" || ! ngxCanSign; then place "$1" "$2"; return; fi
@@ -193,23 +197,30 @@ ngxPlace() {
   osslsigncode sign -certs "$ngxSigning/leaf.pem" -key "$ngxSigning/leaf.key" -n "Crispier NGX runtime" -h sha256 \
     -in "$1" -out "$2.signing" >/dev/null && mv -f "$2.signing" "$2"
 }
-# The local root in the prefix's root store (crypt32 keeps certificates in the registry), once
+# The local roots (signing/ngx/*ca.pem: this Mac's and a release's) in the prefix's root store (crypt32 keeps
+# certificates in the registry), once each. Needs only macOS's openssl and xxd.
 ngxTrustCa() {
-  ngxCanSign || return 0
-  local thumb der blob
-  thumb="$(openssl x509 -in "$ngxSigning/ca.pem" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')"
-  grep -q "Certificates\\\\\\\\$thumb\]" "$prefix/system.reg" 2>/dev/null && return 0
-  der="$(openssl x509 -in "$ngxSigning/ca.pem" -outform DER | xxd -p | tr -d '\n')"
-  # Serialized element: property 32 (CERT_CERT_PROP_ID), 1, length (little-endian), then the DER certificate
-  blob="2000000001000000$(printf '%08x' $(( ${#der} / 2 )) | sed 's/\(..\)\(..\)\(..\)\(..\)/\4\3\2\1/')$der"
-  (wine reg add "HKLM\\SOFTWARE\\Microsoft\\SystemCertificates\\Root\\Certificates\\$thumb" /v Blob /t REG_BINARY /d "$blob" /f >/dev/null) &&
-    note "crispier-ngx: its local signing root trusted in this prefix"
+  local ca thumb der blob
+  for ca in "$ngxSigning"/*ca.pem; do
+    [ -f "$ca" ] || continue
+    thumb="$(openssl x509 -in "$ca" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')"
+    [ -n "$thumb" ] || continue
+    grep -q "Certificates\\\\\\\\$thumb\]" "$prefix/system.reg" 2>/dev/null && continue
+    der="$(openssl x509 -in "$ca" -outform DER | xxd -p | tr -d '\n')"
+    # Serialized element: property 32 (CERT_CERT_PROP_ID), 1, length (little-endian), then the DER certificate
+    blob="2000000001000000$(printf '%08x' $(( ${#der} / 2 )) | sed 's/\(..\)\(..\)\(..\)\(..\)/\4\3\2\1/')$der"
+    (wine reg add "HKLM\\SOFTWARE\\Microsoft\\SystemCertificates\\Root\\Certificates\\$thumb" /v Blob /t REG_BINARY /d "$blob" /f >/dev/null) &&
+      note "crispier-ngx: its signing root ($(basename "$ca")) trusted in this prefix"
+  done
+  return 0
 }
 # Before a Streamline game starts: a runtime placed unsigned (an older `prefix`, a copy by hand) gets signed in place,
 # the same build; without the keys, a warning that DLSS won't be offered
 ngxEnsureSigned() {
   local dll="$prefix/drive_c/ProgramData/Crispier/ngx/nvngx.dll"
-  [ -f "$dll" ] && ! ngxSigned "$dll" || return 0
+  [ -f "$dll" ] || return 0
+  # Signed already (a release's copy): its root must be trusted in this prefix too (a bottle made before the release)
+  if ngxSigned "$dll"; then ngxTrustCa; return 0; fi
   if ngxCanSign; then
     ngxTrustCa
     ngxPlace "$dll" "$dll" && note "crispier-ngx: signed $ngxWinDir\\nvngx.dll (Streamline loads only a signed NGX runtime)"
@@ -807,9 +818,12 @@ installTree() {
   # Wine dlopens the Vulkan loader, FreeType and GnuTLS by name. Its unix libraries search their own folder first
   # (LC_RPATH @loader_path/), so links there find Homebrew's copies without DYLD_FALLBACK_LIBRARY_PATH, which dyld
   # drops for restricted processes (SIP on with a provisioned entitlement). Homebrew's lib/ links survive upgrades.
+  # A release brings its own copies there (build.sh release), which stay.
   local brewLib lib; brewLib="$(brew --prefix 2>/dev/null || echo /opt/homebrew)/lib"
   for lib in libvulkan.1.dylib libfreetype.6.dylib libgnutls.30.dylib; do
-    if [ -e "$brewLib/$lib" ]; then
+    if [ -f "$unix/$lib" ] && [ ! -L "$unix/$lib" ]; then
+      continue
+    elif [ -e "$brewLib/$lib" ]; then
       ln -sfn "$brewLib/$lib" "$unix/$lib.new" && mv -f "$unix/$lib.new" "$unix/$lib"
     else
       note "warning: $brewLib/$lib is missing (brew install vulkan-loader freetype gnutls)"

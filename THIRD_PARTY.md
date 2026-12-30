@@ -28,6 +28,12 @@ Wine and vkd3d-proton are under the LGPL: pass on their licence and the source t
 repository and `upstream/sources.txt` give. Mesa, FEX and DXVK ask that their notices stay with binaries. Check the NVIDIA
 SDK licence before distributing crispier-ngx.
 
+`./build.sh release` also puts in the Homebrew libraries the runtime loads: the Vulkan loader, SPIRV-Tools, FreeType,
+GnuTLS, libusb and FFmpeg, with what those load. Homebrew's FFmpeg includes x264 and x265 and is under the GPL, version 3
+or later, so that applies to the copy in a release. The release's `licenses` folder
+(`~/Library/Crispy/licenses` once installed) has every licence, and `LIBRARIES.txt` with each version and where its
+source is.
+
 ## Downloaded by the app, when you ask for it
 
 A bottle's **Install Dependencies…** downloads Microsoft's redistributable packages, Microsoft's core fonts, Wine Mono and

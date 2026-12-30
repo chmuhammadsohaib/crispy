@@ -57,7 +57,15 @@ Measured on a 16-inch MacBook Pro with M3 Max and 36 GB, macOS 27.2, on AC power
   Turning SIP off lowers the Mac's security. [docs/modes.md](docs/modes.md) explains the modes, and how a paid
   Apple developer team gets full mode with SIP on.
 
-## Build and install
+## Install
+
+Download `Crispy-<version>.dmg` from [Releases](https://github.com/chmuhammadsohaib/crispy/releases), open it and drag
+Crispy into Applications. The app isn't notarized by Apple, so macOS refuses to open it the first time: open System
+Settings, Privacy & Security, and click **Open Anyway** next to Crispy. At its first launch, Crispy copies Wine, FEX and
+Crispier into `~/Library/Crispy` and sets up the Default bottle, which takes a few minutes. Homebrew and Xcode aren't
+needed.
+
+## Build from source
 
 ```sh
 brew install bison cmake freetype glslang gnutls libclc llvm ninja osslsigncode pkgconf python \
