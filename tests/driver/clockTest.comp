@@ -1,0 +1,12 @@
+#version 460
+// clockTest: reads the shader clock (OpReadClockKHR, as DOOM: The Dark Ages does) twice; checked by clockTest.c.
+#extension GL_ARB_shader_clock : require
+layout(local_size_x = 8) in;
+layout(std430, binding = 1) buffer Out { uint results[]; };
+void main() {
+  uvec2 first = clock2x32ARB();
+  uvec2 second = clock2x32ARB();
+  uint i = gl_GlobalInvocationID.x * 2u;
+  results[i] = first.x & 127u;
+  results[i + 1u] = (second.x != first.x || second.y != first.y) ? 1u : 0u;
+}

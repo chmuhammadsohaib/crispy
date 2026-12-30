@@ -1,0 +1,55 @@
+#version 460
+// waterfall2Test: the other scalarization idioms tiled material passes use. Checked by waterfall2Test.c.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 0) buffer Keys { uint keys[]; };
+layout(std430, binding = 1) buffer Out { uint results[]; };
+
+void main() {
+  uint index = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+  uint key = keys[index];
+  uint v = index * 3u + 1u;
+
+  // A: walk a ballot mask of unprocessed lanes; each round handles the lowest lane's key
+  uint sumA = 0u, roundsA = 0u;
+  uvec4 todo = subgroupBallot(true);
+  while (todo.x != 0u) {
+    roundsA++;
+    uint lane = findLSB(todo.x);
+    uint current = subgroupShuffle(key, lane);
+    bool mine = key == current;
+    uint s = subgroupAdd(mine ? v : 0u);
+    if (mine) sumA = s;
+    todo.x &= ~subgroupBallot(mine).x;
+  }
+
+  // B: loop with continue for lanes not handled this round
+  uint sumB = 0u;
+  bool done = false;
+  for (uint round = 0u; round < 64u; round++) {
+    if (done) continue;
+    uint first = subgroupBroadcastFirst(key);
+    if (key != first) continue;
+    sumB = subgroupAdd(v);
+    done = true;
+  }
+
+  // C: result variable declared before the loop, read after it, set inside a nested branch
+  uint countC = 0u;
+  for (;;) {
+    uint first = subgroupBroadcastFirst(key);
+    if (key == first) {
+      if (v != 0xffffffffu) countC = subgroupBallotBitCount(subgroupBallot(true));
+      break;
+    }
+  }
+
+  uint base = index * 4u;
+  results[base + 0] = sumA;
+  results[base + 1] = sumB;
+  results[base + 2] = countC;
+  results[base + 3] = gl_SubgroupInvocationID | (gl_SubgroupID << 8);
+}

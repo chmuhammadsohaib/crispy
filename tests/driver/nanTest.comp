@@ -1,0 +1,18 @@
+#version 460
+// nanTest: min/max/clamp with NaN operands in a compute shader. NIR's fmin/fmax return the non-NaN operand and
+// fsat(NaN) is 0; games scrub NaNs (TAA history) this way, so Crispier must keep it under Metal's fast math.
+layout(local_size_x = 8) in;
+layout(set = 0, binding = 0) buffer Inputs { float inputs[]; };
+layout(set = 0, binding = 1) buffer Results { float results[]; };
+
+void main() {
+  uint i = gl_LocalInvocationID.x;
+  float x = inputs[i];
+  float y = inputs[(i + 1) % 8];
+  results[i * 6 + 0] = min(x, y);
+  results[i * 6 + 1] = max(x, y);
+  results[i * 6 + 2] = clamp(x, 0.0, 1.0);
+  results[i * 6 + 3] = min(y, x);
+  results[i * 6 + 4] = max(y, x);
+  results[i * 6 + 5] = clamp(y, 0.0, 1.0);
+}

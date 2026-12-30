@@ -1,0 +1,62 @@
+#version 460
+// nanOpsTest: the NaN-prone operation classes in DOOM: The Dark Ages' material resolve (e2dc9bf7 store 17 and its
+// inputs), one class per op code, for inputs around each failure point; see nanOpsTest.c
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+layout(local_size_x = 64) in;
+struct Case { uint op; uint a, b, c; };
+layout(std430, binding = 0) readonly buffer In { Case k[]; } inp;
+layout(std430, binding = 1) writeonly buffer Out { vec4 r[]; } outp;
+
+// octahedral encode as e2dc9bf7 writes it at store 17 (float, from a half3 normal)
+vec2 octEncode(vec3 v) {
+  float d = abs(v.x) + abs(v.y) + abs(v.z);
+  vec3 p = v / d;
+  if (p.z >= 0.0) return p.xy;
+  return vec2(p.x >= 0.0 ? 1.0 - abs(p.y) : -(1.0 - abs(p.y)), p.y >= 0.0 ? 1.0 - abs(p.x) : -(1.0 - abs(p.x)));
+}
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  Case c = inp.k[i];
+  float a = uintBitsToFloat(c.a), b = uintBitsToFloat(c.b), cc = uintBitsToFloat(c.c);
+  vec4 o = vec4(0.0);
+  switch (c.op) {
+  case 0u: { float16_t h = float16_t(a); o.x = float(h * h); break; }               // half square (denormal result)
+  case 1u: { o.x = float(sqrt(float16_t(a))); break; }                             // half sqrt
+  case 2u: { // half normalize as the game writes it (no epsilon): v / sqrt(z*z + (y*y + x*x))
+    f16vec3 h = f16vec3(a, b, cc);
+    float16_t l = sqrt(h.z * h.z + (h.y * h.y + h.x * h.x));
+    o.xyz = vec3(h / l); break; }
+  case 3u: { // the same with the game's + 1e-4 epsilon
+    f16vec3 h = f16vec3(a, b, cc);
+    float16_t l = sqrt(h.z * h.z + (h.y * h.y + h.x * h.x)) + float16_t(9.9957e-05);
+    o.xyz = vec3(h / l); break; }
+  case 4u: { o.xyz = vec3(normalize(f16vec3(a, b, cc))); break; }                   // half normalize()
+  case 5u: { // store 17 chain: half normalize (case 2), then octahedral encode in float
+    f16vec3 h = f16vec3(a, b, cc);
+    float16_t l = sqrt(h.z * h.z + (h.y * h.y + h.x * h.x));
+    o.xy = octEncode(vec3(h / l)); break; }
+  case 6u: { o.xyz = normalize(vec3(a, b, cc)); break; }                            // float normalize()
+  case 7u: { o.x = a * inversesqrt(a); break; }                                     // x * rsqrt(x)
+  case 8u: { o.x = sqrt(a); break; }                                                // float sqrt
+  case 9u: { o.x = a / b; break; }                                                  // float divide
+  case 10u: { o.x = float(float16_t(a) / float16_t(b)); break; }                    // half divide
+  case 11u: { o.x = pow(a, b); break; }                                             // float pow
+  case 12u: { o.x = float(pow(float16_t(a), float16_t(b))); break; }                // half pow
+  case 13u: { o.x = inversesqrt(a); break; }                                        // float rsqrt
+  case 14u: { o.x = float(float16_t(a)); break; }                                   // float -> half -> float
+  case 15u: { o.x = a * b; break; }                                                 // float multiply (0 * Inf)
+  case 16u: { o.x = log2(a); break; }                                               // float log2
+  case 17u: { o.x = float(inversesqrt(float16_t(a))); break; }                      // half rsqrt
+  case 18u: { o.x = length(vec3(a, b, cc)); break; }                                // float length
+  case 19u: { o.xy = octEncode(vec3(a, b, cc)); break; }                            // octahedral encode (float)
+  case 20u: { o.xyz = vec3(a, b, cc) / sqrt(cc * cc + (b * b + a * a)); break; }    // float normalize as written
+  case 21u: { float16_t h = float16_t(a), g = float16_t(b); o.x = float(h * g); break; } // half multiply
+  case 22u: { // tangent decode as e2dc9bf7 writes it (after group-squares): x = u / 65535 * 2 - 1, z = sqrt(1 - (x^2 + y^2))
+    float x = a / 65535.0 * 2.0 - 1.0, y = b / 65535.0 * 2.0 - 1.0;
+    float t = 1.0 - (x * x + y * y);
+    o.x = t; o.y = sqrt(t); break; }
+  default: break;
+  }
+  outp.r[i] = o;
+}

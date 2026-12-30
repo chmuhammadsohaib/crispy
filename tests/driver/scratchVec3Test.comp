@@ -1,0 +1,15 @@
+#version 450
+// scratchVec3Test: a dynamically indexed per-invocation uvec3[12] (count from a push constant, so nothing unrolls)
+// that ends up in scratch with a 12-byte stride. Crispier emits *(thread uint3*)&scratch[off]; MSL's uint3 is 16
+// bytes. Elements are written from the last to the first, so a 16-byte store of a[j] would overwrite a[j+1].x,
+// which was written just before it. The host checks every read element against its index.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uvec4 o[]; };
+layout(push_constant) uniform Push { uint n; };
+
+void main() {
+  uint gid = gl_GlobalInvocationID.x;
+  uvec3 a[12];
+  for (int j = int(n) - 1; j >= 0; --j) a[j] = uvec3(uint(j), 100u + uint(j), 200u + uint(j));
+  for (uint j = 0u; j < n; j++) o[gid * 12u + j] = uvec4(a[(j * 5u + gid) % n], 0u);
+}

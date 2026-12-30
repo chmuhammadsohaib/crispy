@@ -1,0 +1,22 @@
+#version 460
+// fp64Test: double arithmetic in a compute shader. Metal has no doubles, so Crispier lowers these to software fp64.
+layout(local_size_x = 8) in;
+layout(set = 0, binding = 0) buffer Inputs { float inputs[]; };
+layout(set = 0, binding = 1) buffer Results { float results[]; };
+
+void main() {
+  uint i = gl_LocalInvocationID.x;
+  double x = double(inputs[i]);                        // f2f64
+  double y = double(inputs[(i + 1) % 8]);
+  double sum = x + y;
+  double product = x * y;
+  double quotient = x / (abs(y) + 1.0LF);
+  double root = sqrt(abs(x) + 2.0LF);
+  double fine = x + 1.0e-12LF;                         // only representable in double
+  results[i * 6 + 0] = float(sum);                     // f2f32
+  results[i * 6 + 1] = float(product);
+  results[i * 6 + 2] = float(quotient);
+  results[i * 6 + 3] = float(root);
+  results[i * 6 + 4] = (fine > x) ? 1.0 : 0.0;         // double compare
+  results[i * 6 + 5] = float(floor(x * 3.0LF) + double(int(y)));
+}

@@ -1,0 +1,22 @@
+#version 450
+// sharedVec3Test: uvec3 array in shared memory (12-byte stride) followed by a uint guard. Crispier emits
+// *(threadgroup uint3*)&shared_data[off] for these, and MSL's uint3 is 16 bytes, 16-aligned: a 16-byte access would
+// clobber the neighbour's x (or the guard after s[63]). mode 0: even invocations rewrite their element; mode 1: only
+// invocation 62 rewrites s[62] (s[63].x must stay intact).
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uvec4 o[64]; };
+layout(push_constant) uniform Push { uint mode; };
+shared uvec3 s[64];
+shared uint guard;
+
+void main() {
+  uint i = gl_LocalInvocationIndex;
+  if (i == 0u) guard = 0xCAFEF00Du;
+  barrier();
+  s[i] = uvec3(i, 1000u + i, 2000u + i);
+  barrier();
+  bool rewrite = mode == 0u ? (i & 1u) == 0u : i == 62u;
+  if (rewrite) s[i] = uvec3(5000u + i, 6000u + i, 7000u + i);
+  barrier();
+  o[i] = uvec4(s[i], i == 63u ? guard : 0u);
+}

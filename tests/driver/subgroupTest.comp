@@ -1,0 +1,78 @@
+#version 460
+// subgroupTest: every subgroup operation idTech-style tiled compute passes use, one result row per invocation.
+// Checked on the CPU by subgroupTest.c. Workgroup size comes from specialization constants 0 and 1.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_shuffle_relative : require
+#extension GL_KHR_shader_subgroup_clustered : require
+#extension GL_KHR_shader_subgroup_quad : require
+
+layout(local_size_x_id = 0, local_size_y_id = 1) in;
+
+const uint FIELDS = 40;
+layout(std430, binding = 0) buffer Out { uint results[]; };
+
+uint hashValue(uint x) {
+  x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+  return x;
+}
+
+void main() {
+  uint group = gl_WorkGroupID.x;
+  uint flatIndex = group * gl_WorkGroupSize.x * gl_WorkGroupSize.y + gl_LocalInvocationIndex;
+  uint base = flatIndex * FIELDS;
+  uint lane = gl_SubgroupInvocationID;
+  uint v = hashValue(flatIndex) & 0xffffu;
+
+  results[base + 0] = lane;
+  results[base + 1] = gl_SubgroupID;
+  results[base + 2] = gl_NumSubgroups;
+  results[base + 3] = gl_SubgroupSize;
+  results[base + 4] = gl_LocalInvocationIndex;
+  results[base + 5] = v;
+  results[base + 6] = subgroupBallot((v & 1u) != 0u).x;
+  results[base + 7] = subgroupBallotBitCount(subgroupBallot(v % 3u == 0u));
+  results[base + 8] = subgroupAdd(v);
+  results[base + 9] = subgroupMin(v);
+  results[base + 10] = subgroupMax(v);
+  results[base + 11] = subgroupInclusiveAdd(v);
+  results[base + 12] = subgroupExclusiveAdd(v);
+  results[base + 13] = subgroupShuffle(v, (lane * 7u + 3u) % gl_SubgroupSize);
+  results[base + 14] = subgroupShuffleXor(v, 5u);
+  results[base + 15] = subgroupShuffleUp(v, 1u);
+  results[base + 16] = subgroupShuffleDown(v, 1u);
+  results[base + 17] = subgroupQuadBroadcast(v, 2u);
+  results[base + 18] = subgroupQuadSwapHorizontal(v);
+  results[base + 19] = subgroupQuadSwapVertical(v);
+  results[base + 20] = subgroupQuadSwapDiagonal(v);
+  results[base + 21] = subgroupClusteredAdd(v, 4u);
+  results[base + 22] = subgroupClusteredMax(v, 8u);
+  results[base + 23] = subgroupBroadcast(v, 3u);
+  results[base + 24] = subgroupAll(v < 0x10000u) ? 1u : 0u;
+  results[base + 25] = subgroupAny(v == 0xffffffffu) ? 1u : 0u;
+  results[base + 26] = subgroupBallotFindLSB(subgroupBallot(lane >= 7u));
+  results[base + 27] = subgroupBallotFindMSB(subgroupBallot(lane <= 9u));
+  results[base + 28] = subgroupAnd(v | 0x8000u);
+  results[base + 29] = subgroupOr(v & 0xfu);
+  results[base + 30] = subgroupXor(v);
+  results[base + 31] = subgroupAllEqual(gl_SubgroupSize) ? 1u : 0u;
+  results[base + 32] = subgroupBallotExclusiveBitCount(subgroupBallot((v & 2u) != 0u));
+  results[base + 33] = gl_SubgroupEqMask.x;
+  results[base + 34] = gl_SubgroupLtMask.x;
+  results[base + 35] = floatBitsToUint(subgroupAdd(float(v & 0xffu) * 0.5));
+  // Divergent: only odd lanes take part
+  uint divergentSum = 0xdeadu, firstValue = 0xdeadu, elected = 0xdeadu;
+  if ((lane & 1u) != 0u) {
+    divergentSum = subgroupAdd(v);
+    elected = subgroupElect() ? 1u : 0u;
+  }
+  if (lane >= 5u)
+    firstValue = subgroupBroadcastFirst(v);
+  results[base + 36] = divergentSum;
+  results[base + 37] = elected;
+  results[base + 38] = firstValue;
+  results[base + 39] = subgroupInclusiveMax(v);
+}

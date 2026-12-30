@@ -1,0 +1,30 @@
+#version 450
+// sharedMisalignTest: explicit-layout (scalar) shared blocks put a uvec4 array at byte 4 and a uvec2 array at byte
+// 1028, so the vectors are only 4-byte aligned; a second block aliases the same memory as a uint array. Crispier
+// emits *(threadgroup uint4*)&shared_data[off]; MSL's uint4 is 16-aligned, uint2 8-aligned. Each invocation writes its
+// v[i] and w[i], then reads them back as scalars through the alias, plus neighbour vectors through the block.
+#extension GL_EXT_shared_memory_block : require
+#extension GL_EXT_scalar_block_layout : require
+layout(local_size_x = 64) in;
+// Per invocation 16 uints: [0] raw[0], [1..4] raw[1+4i+k], [5..6] raw[257+2i+k], [7..10] a.v[(i+1)&63],
+// [11..12] a.w[(i+1)&63]
+layout(set = 0, binding = 0) buffer Out { uint o[64 * 16]; };
+shared layout(scalar) A { uint pad; uvec4 v[64]; uvec2 w[64]; } a;
+shared layout(scalar) R { uint raw[385]; } r;
+
+void main() {
+  uint i = gl_LocalInvocationIndex;
+  if (i == 0u) a.pad = 0xCAFEF00Du;
+  barrier();
+  a.v[i] = uvec4(4u * i, 4u * i + 1u, 4u * i + 2u, 4u * i + 3u);
+  a.w[i] = uvec2(0x10000u + 2u * i, 0x10001u + 2u * i);
+  barrier();
+  uint b = i * 16u;
+  o[b] = r.raw[0];
+  for (uint k = 0u; k < 4u; k++) o[b + 1u + k] = r.raw[1u + 4u * i + k];
+  for (uint k = 0u; k < 2u; k++) o[b + 5u + k] = r.raw[257u + 2u * i + k];
+  uvec4 nv = a.v[(i + 1u) & 63u];
+  uvec2 nw = a.w[(i + 1u) & 63u];
+  o[b + 7u] = nv.x; o[b + 8u] = nv.y; o[b + 9u] = nv.z; o[b + 10u] = nv.w;
+  o[b + 11u] = nw.x; o[b + 12u] = nw.y;
+}

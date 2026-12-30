@@ -1,0 +1,49 @@
+#version 460
+// waterfallTest: scalarization loops (subgroupBroadcastFirst / ballot / arithmetic with lanes leaving the loop one
+// key at a time), the pattern tiled material classification uses for mixed tiles. Checked by waterfallTest.c.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_vote : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 0) buffer Keys { uint keys[]; };
+layout(std430, binding = 1) buffer Out { uint results[]; };
+
+void main() {
+  uint index = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+  uint key = keys[index];
+  uint v = index * 3u + 1u;
+  uint seenKey = 0xffffffffu, groupSum = 0u, groupCount = 0u, iterations = 0u, ballotBits = 0u, uniformFlag = 0u;
+  for (;;) {
+    iterations++;
+    uint first = subgroupBroadcastFirst(key);
+    if (key == first) {
+      seenKey = first;
+      groupSum = subgroupAdd(v);
+      groupCount = subgroupBallotBitCount(subgroupBallot(true));
+      ballotBits = subgroupBallot(true).x;
+      uniformFlag = subgroupAllEqual(key) ? 1u : 0u;
+      break;
+    }
+  }
+  // Second form: while loop driven by a ballot of the remaining lanes
+  uint remaining = 1u, sum2 = 0u;
+  while (subgroupAny(remaining != 0u)) {
+    if (remaining != 0u) {
+      uint first = subgroupBroadcastFirst(key);
+      if (first == key) {
+        sum2 = subgroupAdd(v);
+        remaining = 0u;
+      }
+    }
+  }
+  uint base = index * 8u;
+  results[base + 0] = seenKey;
+  results[base + 1] = groupSum;
+  results[base + 2] = groupCount;
+  results[base + 3] = iterations;
+  results[base + 4] = ballotBits;
+  results[base + 5] = uniformFlag;
+  results[base + 6] = sum2;
+  results[base + 7] = gl_SubgroupInvocationID | (gl_SubgroupID << 8);
+}

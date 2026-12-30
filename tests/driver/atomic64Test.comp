@@ -1,0 +1,55 @@
+#version 460
+// atomic64Test: 64-bit atomics Metal doesn't have, as games use them. Each invocation inserts its key into an
+// open-addressing hash table with atomicCompSwap (DOOM: The Dark Ages' ray tracing pipeline does this), with few slots
+// per key so probes collide; then every invocation also adds to one 64-bit counter, exchanges into a per-group slot,
+// and does a 64-bit max. The host checks every key is in the table exactly once and the totals add up.
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_atomic_int64 : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Table { uint64_t slots[]; };
+layout(set = 0, binding = 1) buffer Totals { uint64_t sum; uint64_t maxKey; uint64_t probes; uint64_t exchanged[]; };
+layout(push_constant) uniform Push { uint slotCount; uint salt; };
+
+uint hash(uint64_t key) {
+  uint h = uint(key) ^ uint(key >> 32) * 0x9e3779b9u;
+  h ^= h >> 16; h *= 0x85ebca6bu; h ^= h >> 13;
+  return h;
+}
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (slotCount == 0u) {
+    // Hot spot: every invocation adds 1 to one of 8 counters with a compare-and-swap loop, as lock-free code does
+    uint c = i & 7u;
+    uint64_t old = slots[c];
+    for (;;) {
+      uint64_t seen = atomicCompSwap(slots[c], old, old + 1ul);
+      if (seen == old)
+        break;
+      old = seen;
+    }
+    return;
+  }
+  // Keys need both halves: the high word alone and the low word alone collide across invocations
+  uint64_t key = (uint64_t(i % 977u + 1u) << 32) | uint64_t(i / 977u * 7919u + salt + 1u);
+  // Dedupe (salt 0xFFFFFFFF): only 16 distinct keys, so thousands of invocations race for the same slot, as rays
+  // inserting the same key into DOOM: The Dark Ages' hash set do
+  const bool dedupe = salt == 0xFFFFFFFFu;
+  if (dedupe)
+    key = (uint64_t(i % 16u + 1u) << 32) | uint64_t((i % 16u) * 7919u + 1u);
+  uint slot = hash(key) % slotCount;
+  uint64_t tries = 0;
+  for (;;) {
+    uint64_t old = atomicCompSwap(slots[slot], uint64_t(0), key);
+    tries++;
+    if (old == 0 || old == key)
+      break;
+    slot = slot + 1u == slotCount ? 0u : slot + 1u;
+  }
+  if (dedupe)
+    return;
+  atomicAdd(sum, key);
+  atomicMax(maxKey, key);
+  atomicAdd(probes, tries);
+  atomicExchange(exchanged[gl_WorkGroupID.x], key);
+}

@@ -1,0 +1,20 @@
+{
+  "id": "red-dead-redemption-2",
+  "name": "Red Dead Redemption 2",
+  "match": [
+    { "exe": "Launcher.exe", "siblings": ["RDR2.exe"] },
+    { "exe": "RDR2.exe" }
+  ],
+  "graphics": "D3D12",
+  "environment": [
+    "KK_FAST_FLOAT_CONTROLS=1",
+    "KK_MUTABLE_ZERO_OFFSET=1",
+    "KK_PRE_GFX=1",
+    "KK_PRE_GFX_TESS=1",
+    "KK_D3D12_EXPERIMENTAL=image_view_min_lod,unused_attachments,generic_as,rt_maintenance1,rt_hits,sparse_64k,geometry",
+    "WINE_GPU_FROM_VULKAN=1",
+    "KK_HEAP_SIZE_MB=12288"
+  ],
+  "msync": true,
+  "notes": "D3D12 settings that lower the time per frame: shader float controls off, the mutable-offset fold, prediction/unroll and tessellation work ahead of the render pass, no custom border colours, a 12 GB heap and msync. For the best frame rate pick Vulkan in the game's settings instead."
+}

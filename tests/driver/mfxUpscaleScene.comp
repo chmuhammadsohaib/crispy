@@ -1,0 +1,33 @@
+#version 460
+// mfxUpscaleTest scene: an analytic pattern rendered at render resolution with DLSS conventions.
+// DLSS jitter is the offset applied to the projection (render pixels, +x right, +y down): it moves the image by the
+// jitter, so each pixel samples the scene at its centre minus the jitter. The scene is 256 units wide whatever the
+// render size (dynamic resolution renders it into the top-left renderSize pixels). It moves by `velocity` units per
+// frame; motion vectors follow DLSS: previous position minus current, in render pixels.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D colorImage;
+layout(set = 0, binding = 1, rg16f) uniform writeonly image2D motionImage;
+layout(push_constant) uniform Push {
+  vec2 jitter;   // DLSS jitter: projection offset, render pixels
+  vec2 shift;    // scene displacement at this frame, scene units
+  vec2 velocity; // scene displacement per frame, scene units
+  uvec2 renderSize;
+};
+
+float pattern(vec2 p) {
+  // p in render pixels. Detail near the render Nyquist limit plus a hard-edged disc.
+  float waves = 0.5 + 0.3 * sin(6.2831853 * 0.31 * p.x) * cos(6.2831853 * 0.27 * p.y);
+  float disc = length(p - vec2(128.0, 128.0)) < 60.0 ? 0.2 : 0.0;
+  return clamp(waves + disc, 0.0, 1.0);
+}
+
+void main() {
+  uvec2 pixel = gl_GlobalInvocationID.xy;
+  if (any(greaterThanEqual(pixel, renderSize)))
+    return;
+  vec2 unitsPerPixel = vec2(256.0) / vec2(renderSize);
+  vec2 samplePos = (vec2(pixel) + 0.5 - jitter) * unitsPerPixel - shift;
+  float v = pattern(samplePos);
+  imageStore(colorImage, ivec2(pixel), vec4(v, 0.5 * v + 0.25, 1.0 - v, 1.0));
+  imageStore(motionImage, ivec2(pixel), vec4(-velocity / unitsPerPixel, 0.0, 0.0));
+}

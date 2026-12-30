@@ -1,0 +1,677 @@
+diff --git a/libs/d3d12core/main.c b/libs/d3d12core/main.c
+index fa299e3389c7ef0b26af387ca0768934f814bf14..4128f9d61c73fc8374df7c3f4dba679f861af5cf 100644
+--- a/libs/d3d12core/main.c
++++ b/libs/d3d12core/main.c
+@@ -566,6 +566,16 @@ done:
+ }
+ #endif
+ 
++/* DXVK_HDR=1 (exactly that value, the same opt-in DXVK's dxgi uses) lets the surface offer HDR
++ * color spaces. Some drivers, KosmicKrisp among them, list HDR10 and scRGB surface formats only
++ * when the instance has VK_EXT_swapchain_colorspace. */
++static bool d3d12core_hdr_opt_in(void)
++{
++    char value[2];
++
++    return vkd3d_get_env_var("DXVK_HDR", value, sizeof(value)) && !strcmp(value, "1");
++}
++
+ static HRESULT vkd3d_create_instance_global(struct vkd3d_instance **out_instance)
+ {
+     struct vkd3d_instance_create_info instance_create_info;
+@@ -592,6 +602,10 @@ static HRESULT vkd3d_create_instance_global(struct vkd3d_instance **out_instance
+ #endif
+     };
+ 
++    /* The optional list plus the HDR color space extension. Not static: it is only filled in
++     * with the opt-in, so the list stays exactly the one above without it. */
++    const char *optional_with_hdr[ARRAY_SIZE(optional_instance_extensions) + 1];
++
+ #ifdef _WIN32
+     char *openvr_extensions, *openxr_extensions;
+     uint32_t vr_extension_count;
+@@ -610,6 +624,17 @@ static HRESULT vkd3d_create_instance_global(struct vkd3d_instance **out_instance
+     instance_create_info.optional_instance_extensions = optional_instance_extensions;
+     instance_create_info.optional_instance_extension_count = ARRAY_SIZE(optional_instance_extensions);
+ 
++    /* Optional, so instance creation behaves as before where the extension is missing. vkd3d
++     * appends optional and VR-requested extensions without duplicates. */
++    if (d3d12core_hdr_opt_in())
++    {
++        memcpy(optional_with_hdr, optional_instance_extensions, sizeof(optional_instance_extensions));
++        optional_with_hdr[ARRAY_SIZE(optional_instance_extensions)] = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME;
++        instance_create_info.optional_instance_extensions = optional_with_hdr;
++        instance_create_info.optional_instance_extension_count = ARRAY_SIZE(optional_with_hdr);
++        TRACE("DXVK_HDR=1: requesting " VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME ".\n");
++    }
++
+ #ifdef _WIN32
+     openvr_extensions = openvr_instance_extensions();
+     openxr_extensions = openxr_vulkan_extensions(false);
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+index c6f6ee8597097c608c4ce2d0763e610ab9d0dfa1..07c00d12f14e1894b678573aad3ca5d782f3e7ab 100644
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -15847,6 +15847,10 @@ struct vkd3d_clear_uav_info
+         struct vkd3d_descriptor_metadata_image_view image;
+         struct vkd3d_descriptor_metadata_buffer_view buffer;
+     } u;
++
++    /* Buffers: elements the view starts before the cleared range, where the device needs texel buffer views
++     * at aligned offsets (vkd3d_clear_uav_synthesize_buffer_view) */
++    uint32_t element_offset;
+ };
+ 
+ static void d3d12_command_list_clear_uav(struct d3d12_command_list *list,
+@@ -15952,6 +15956,7 @@ static void d3d12_command_list_clear_uav(struct d3d12_command_list *list,
+             /* Legacy path. */
+             VkDeviceSize byte_count = args->view->format->byte_count;
+             assert(!args->use_heap);
++            full_rect.left = args->element_offset;
+             full_rect.right = args->view->info.buffer.size / byte_count;
+ 
+             write_set.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
+@@ -16006,10 +16011,11 @@ static void d3d12_command_list_clear_uav(struct d3d12_command_list *list,
+     {
+         if (rect_count)
+         {
+-            /* clamp to actual resource region and skip empty rects */
+-            curr_rect.left = max(rects[i].left, full_rect.left);
++            /* clamp to actual resource region and skip empty rects; buffer views may start
++             * args->element_offset elements before the cleared range */
++            curr_rect.left = max(rects[i].left + (LONG)args->element_offset, full_rect.left);
+             curr_rect.top = max(rects[i].top, full_rect.top);
+-            curr_rect.right = min(rects[i].right, full_rect.right);
++            curr_rect.right = min(rects[i].right + (LONG)args->element_offset, full_rect.right);
+             curr_rect.bottom = min(rects[i].bottom, full_rect.bottom);
+ 
+             if (curr_rect.left >= curr_rect.right || curr_rect.top >= curr_rect.bottom)
+@@ -16344,6 +16350,7 @@ static inline bool vkd3d_clear_uav_info_from_metadata(struct vkd3d_clear_uav_inf
+     args->view = NULL;
+     args->use_heap = false;
+     args->heap_index = UINT32_MAX;
++    args->element_offset = 0;
+ 
+     if (metadata->info.flags & VKD3D_DESCRIPTOR_FLAG_IMAGE_VIEW)
+     {
+@@ -16423,7 +16430,7 @@ static void vkd3d_mask_uint_clear_color(uint32_t color[4], VkFormat vk_format)
+ }
+ 
+ static bool vkd3d_clear_uav_synthesize_buffer_view(struct d3d12_command_list *list,
+-        struct d3d12_resource *resource, const struct vkd3d_clear_uav_info *args,
++        struct d3d12_resource *resource, struct vkd3d_clear_uav_info *args,
+         const struct vkd3d_format *override_format,
+         struct vkd3d_view **inline_view)
+ {
+@@ -16438,6 +16445,18 @@ static bool vkd3d_clear_uav_synthesize_buffer_view(struct d3d12_command_list *li
+             vkd3d_get_format(list->device, args->clear_dxgi_format, false);
+     view_desc.usage = VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT;
+ 
++    /* Start the view at an offset the device accepts; the clear skips the extra elements */
++    if (view_desc.format && vkd3d_texel_buffer_align(list->device) > 1)
++    {
++        const VkDeviceSize misalign = view_desc.offset & (vkd3d_texel_buffer_align(list->device) - 1);
++        if (misalign % view_desc.format->byte_count == 0)
++        {
++            view_desc.offset -= misalign;
++            view_desc.size += misalign;
++            args->element_offset = misalign / view_desc.format->byte_count;
++        }
++    }
++
+     if (!view_desc.format || !vkd3d_create_buffer_view(list->device, &view_desc, inline_view))
+     {
+         ERR("Failed to create buffer view.\n");
+@@ -23611,6 +23630,14 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_CopyTileMappings(ID3D12CommandQueue
+             iface, dst_resource, dst_region_start_coordinate, src_resource,
+             src_region_start_coordinate, region_size, flags);
+ 
++    /* A committed stand-in for a reserved resource has no tiles to remap. */
++    if (!((dst_res->flags & src_res->flags) & VKD3D_RESOURCE_RESERVED))
++    {
++        WARN("Ignoring CopyTileMappings involving a committed fallback resource (dst %p, src %p).\n",
++                dst_res, src_res);
++        return;
++    }
++
+     sub.type = VKD3D_SUBMISSION_BIND_SPARSE;
+     sub.bind_sparse.mode = VKD3D_SPARSE_MEMORY_BIND_MODE_COPY;
+     sub.bind_sparse.bind_count = region_size->NumTiles;
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+index 14ed4f83f16a9e7b17d9ac301784a29505bdda8a..1923d63762249940319e576c01a23f5ab62a9265 100644
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -1858,6 +1858,9 @@ static void vkd3d_physical_device_info_init(struct vkd3d_physical_device_info *i
+ 
+     VK_CALL(vkGetPhysicalDeviceFeatures2(device->vk_physical_device, &info->features2));
+     VK_CALL(vkGetPhysicalDeviceProperties2(device->vk_physical_device, &info->properties2));
++    vkd3d_set_supported_sample_counts(info->properties2.properties.limits.framebufferColorSampleCounts &
++            info->properties2.properties.limits.framebufferDepthSampleCounts &
++            info->properties2.properties.limits.sampledImageColorSampleCounts);
+ 
+     info->supports_opacity_micromap = info->opacity_micromap_features.micromap;
+ 
+@@ -2499,7 +2502,13 @@ static HRESULT vkd3d_init_device_caps(struct d3d12_device *device,
+         return E_INVALIDARG;
+     }
+ 
+-    if (!physical_device_info->xfb_properties.transformFeedbackQueries)
++    if (!vulkan_info->EXT_transform_feedback)
++    {
++        /* Metal (KosmicKrisp, MoltenVK) has no transform feedback. Stream output is rare in games: pipelines that
++         * use it fail with E_NOTIMPL and SO statistics query heaps can't be created, everything else works. */
++        WARN("VK_EXT_transform_feedback is not supported, stream output is unavailable.\n");
++    }
++    else if (!physical_device_info->xfb_properties.transformFeedbackQueries)
+     {
+         ERR("Lacking support for transform feedback.\n");
+         return E_INVALIDARG;
+@@ -2516,8 +2525,20 @@ static HRESULT vkd3d_init_device_caps(struct d3d12_device *device,
+ 
+     if (!single_storage_texel || !single_uniform_texel)
+     {
+-        ERR("Lacking support for single texel alignment.\n");
+-        return E_INVALIDARG;
++        /* Without descriptor buffers, every typed view goes through the typed offset buffer, which places views at
++         * offsets aligned to what the device needs and passes the rest to the shader (vkd3d_texel_buffer_align
++         * in resource.c), so a small power-of-two alignment works too (Metal: 16 bytes). */
++        const VkDeviceSize align = max(
++                physical_device_info->vulkan_1_3_properties.storageTexelBufferOffsetAlignmentBytes,
++                physical_device_info->vulkan_1_3_properties.uniformTexelBufferOffsetAlignmentBytes);
++
++        if (vulkan_info->EXT_descriptor_buffer || !align || (align & (align - 1)) || align > 256)
++        {
++            ERR("Lacking support for single texel alignment.\n");
++            return E_INVALIDARG;
++        }
++        WARN("Texel buffer offsets need %u-byte alignment, typed views are placed at aligned offsets.\n",
++                (unsigned int)align);
+     }
+ 
+     /* Disable unused Vulkan features. The following features need to remain enabled
+@@ -3582,6 +3603,11 @@ static HRESULT d3d12_device_create_query_pool(struct d3d12_device *device, uint3
+              * to be used within a single command list */
+             pool_info.queryType = VK_QUERY_TYPE_OCCLUSION;
+             pool_info.queryCount = 4096;
++            /* KosmicKrisp backs every occlusion query with a slot of Metal's
++             * visibility buffer, 32768 per device: smaller pools, so more
++             * command lists can hold one (more are allocated when one fills) */
++            if (device->device_info.vulkan_1_2_properties.driverID == VK_DRIVER_ID_MESA_KOSMICKRISP)
++                pool_info.queryCount = 256;
+             break;
+ 
+         case VKD3D_QUERY_TYPE_INDEX_PIPELINE_STATISTICS:
+@@ -8994,12 +9020,20 @@ static D3D12_TILED_RESOURCES_TIER d3d12_device_determine_tiled_resources_tier(st
+             !device->queue_families[VKD3D_QUEUE_FAMILY_SPARSE_BINDING]->queue_count)
+         return D3D12_TILED_RESOURCES_TIER_NOT_SUPPORTED;
+ 
++    /* Apple GPUs before family 10 can't filter min/max; KosmicKrisp then
++     * leaves out EXT_sampler_filter_minmax. Everything else Tier 2 needs is
++     * there, and FL 12_0 requires Tier 2, so report it and fall back to
++     * average filtering for min/max samplers (d3d12_setup_sampler_info). */
+     if (!features->shaderResourceResidency || !features->shaderResourceMinLod ||
+             sparse_properties->residencyAlignedMipSize ||
+             !sparse_properties->residencyNonResidentStrict ||
+-            !device->device_info.vulkan_1_2_properties.filterMinmaxSingleComponentFormats)
++            (!device->device_info.vulkan_1_2_properties.filterMinmaxSingleComponentFormats &&
++             device->device_info.vulkan_1_2_properties.driverID != VK_DRIVER_ID_MESA_KOSMICKRISP))
+         return D3D12_TILED_RESOURCES_TIER_1;
+ 
++    if (!device->device_info.vulkan_1_2_properties.filterMinmaxSingleComponentFormats)
++        WARN("Reporting tiled resources tier 2 without min/max filtering; min/max samplers will use average filtering.\n");
++
+     if (!features->sparseResidencyImage3D ||
+             !sparse_properties->residencyStandard3DBlockShape)
+         return D3D12_TILED_RESOURCES_TIER_2;
+diff --git a/libs/vkd3d/device_workarounds.c b/libs/vkd3d/device_workarounds.c
+index a9098e95ffba0300b45e40fb873ec4a0f94350b9..67945fe2a2edf3930f505bbcd42cfa5451c59d99 100644
+--- a/libs/vkd3d/device_workarounds.c
++++ b/libs/vkd3d/device_workarounds.c
+@@ -1221,6 +1221,11 @@ void d3d12_device_init_workarounds(struct d3d12_device *device)
+     /* Have a local copy of this since we may need to apply per-device workarounds in shader compiler. */
+     device->workarounds.quirks = vkd3d_shader_quirk_info_template;
+ 
++    /* A device without primitive fragment shading rate (KosmicKrisp, MoltenVK) can't express SV_ShadingRate: the
++     * pipeline fails to compile. Drop it (outputs written nowhere, inputs read as 1x1), as for emulated tier 2. */
++    if (!device->device_info.fragment_shading_rate_features.primitiveFragmentShadingRate)
++        device->workarounds.quirks.global_quirks |= VKD3D_SHADER_QUIRK_IGNORE_PRIMITIVE_SHADING_RATE;
++
+     /* If we're faking VRS tier 1, we need to just nop out everything about primitive shading rate. */
+     if (d3d12_device_allow_emulated_vrs_tier_2(device) &&
+         !d3d12_device_supports_variable_shading_rate_tier_1(device))
+diff --git a/libs/vkd3d/memory.c b/libs/vkd3d/memory.c
+index 883e01c3833e05b9e623834af3486a5a749e220f..43966212c79d290fa4864b36c147f7680588b2b3 100644
+--- a/libs/vkd3d/memory.c
++++ b/libs/vkd3d/memory.c
+@@ -1393,8 +1393,10 @@ static bool d3d12_device_aligns_bda_64k(struct d3d12_device *device)
+ {
+     /* Only seems to affect Turnip for now at least.
+      * TODO: We really should just have an extension for this.
++     * KosmicKrisp: device addresses come from Metal buffers, aligned to 16k only.
+      */
+-    return device->device_info.vulkan_1_2_properties.driverID != VK_DRIVER_ID_MESA_TURNIP;
++    return device->device_info.vulkan_1_2_properties.driverID != VK_DRIVER_ID_MESA_TURNIP &&
++           device->device_info.vulkan_1_2_properties.driverID != VK_DRIVER_ID_MESA_KOSMICKRISP;
+ }
+ 
+ static HRESULT vkd3d_memory_allocation_init(struct vkd3d_memory_allocation *allocation, struct d3d12_device *device,
+diff --git a/libs/vkd3d/resource.c b/libs/vkd3d/resource.c
+index 25754b76b90fb2f8f80335e4db1ad6ba6fbbce2b..35c996aec75763662e7461ac64c9017503e8db1c 100644
+--- a/libs/vkd3d/resource.c
++++ b/libs/vkd3d/resource.c
+@@ -89,12 +89,43 @@ VkSampleCountFlagBits vk_samples_from_sample_count(unsigned int sample_count)
+     }
+ }
+ 
++/* Sample counts the device can render, set at device creation. D3D12 at feature level 11_0+ guarantees 8x for
++ * common render target formats and games create 8x resources and pipelines without asking (Forza Horizon 6), but
++ * Apple GPUs rasterize at most 4 samples: an unsupported count is created as the highest supported one below it
++ * (KK_VKD3D_CLAMP_SAMPLES=0 to pass it through). CheckFeatureSupport still reports the real counts. */
++static VkSampleCountFlags vkd3d_supported_sample_counts = ~0u;
++
++void vkd3d_set_supported_sample_counts(VkSampleCountFlags counts)
++{
++    const char *setting = getenv("KK_VKD3D_CLAMP_SAMPLES");
++
++    if (setting && !strcmp(setting, "0"))
++        return;
++    vkd3d_supported_sample_counts = counts | VK_SAMPLE_COUNT_1_BIT;
++}
++
+ VkSampleCountFlagBits vk_samples_from_dxgi_sample_desc(const DXGI_SAMPLE_DESC *desc)
+ {
+     VkSampleCountFlagBits vk_samples;
+ 
+     if ((vk_samples = vk_samples_from_sample_count(desc->Count)))
++    {
++        if (!(vk_samples & vkd3d_supported_sample_counts))
++        {
++            VkSampleCountFlagBits clamped = vk_samples;
++
++            while (clamped > VK_SAMPLE_COUNT_1_BIT && !(clamped & vkd3d_supported_sample_counts))
++                clamped >>= 1;
++            static bool warned;
++            if (!warned)
++            {
++                warned = true;
++                WARN("Creating %u-sample resources and pipelines as %u samples.\n", desc->Count, clamped);
++            }
++            return clamped;
++        }
+         return vk_samples;
++    }
+ 
+     FIXME("Unhandled sample count %u.\n", desc->Count);
+     return VK_SAMPLE_COUNT_1_BIT;
+@@ -1944,6 +1975,39 @@ void vkd3d_sampler_state_free_descriptor_set(struct vkd3d_sampler_state *state,
+     pthread_mutex_unlock(&state->mutex);
+ }
+ 
++/* Standard 64 KiB tile shapes for 1D and 3D resources (D3D12_TILE_SHAPE docs), in texels.
++ * Only used to describe committed stand-ins for reserved resources, which never page. */
++static void vkd3d_standard_tile_extent_1d_3d(D3D12_RESOURCE_DIMENSION dimension,
++        const struct vkd3d_format *format, VkExtent3D *extent)
++{
++    static const VkExtent3D shapes_3d[] =
++    {
++        {64, 32, 32}, /*   8 bits per element */
++        {32, 32, 32}, /*  16 */
++        {32, 32, 16}, /*  32 */
++        {32, 16, 16}, /*  64 */
++        {16, 16, 16}, /* 128 */
++    };
++    uint32_t element_bytes = max(1u, format->byte_count * format->block_byte_count);
++    unsigned int shape = 0;
++
++    while (shape + 1 < ARRAY_SIZE(shapes_3d) && (1u << shape) < element_bytes)
++        shape++;
++
++    if (dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D)
++    {
++        extent->width = shapes_3d[shape].width * format->block_width;
++        extent->height = shapes_3d[shape].height * format->block_height;
++        extent->depth = shapes_3d[shape].depth;
++    }
++    else
++    {
++        extent->width = (VKD3D_TILE_SIZE >> shape) * format->block_width;
++        extent->height = 1;
++        extent->depth = 1;
++    }
++}
++
+ static void d3d12_resource_get_tiling(struct d3d12_device *device, struct d3d12_resource *resource,
+         UINT *total_tile_count, D3D12_PACKED_MIP_INFO *packed_mip_info, D3D12_TILE_SHAPE *tile_shape,
+         D3D12_SUBRESOURCE_TILING *tilings, VkSparseImageMemoryRequirements *vk_info)
+@@ -2110,8 +2174,8 @@ static void d3d12_resource_get_tiling(struct d3d12_device *device, struct d3d12_
+                 sizes = &size_table[i];
+ 
+         /* Just have to hallucinate something reasonable. Pretend every LOD is standard layout.
+-         * We only attempt this for 2D images, ignore 3D cases. */
+-        assert(desc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D);
++         * The table only covers 2D; 1D and 3D committed stand-ins (devices without sparse
++         * binding) use the standard 64 KiB shapes further down. */
+         packed_mip_info->NumStandardMips = desc->MipLevels;
+         packed_mip_info->NumTilesForPackedMips = 0;
+         packed_mip_info->NumPackedMips = 0;
+@@ -2131,12 +2195,15 @@ static void d3d12_resource_get_tiling(struct d3d12_device *device, struct d3d12_
+         }
+         block_extent.depth = 1;
+ 
++        if (desc->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D)
++            vkd3d_standard_tile_extent_1d_3d(desc->Dimension, format, &block_extent);
++
+         vk_info->formatProperties.imageGranularity = block_extent;
+         vk_info->formatProperties.aspectMask = format->vk_aspect_mask;
+ 
+         tile_shape->WidthInTexels = block_extent.width;
+         tile_shape->HeightInTexels = block_extent.height;
+-        tile_shape->DepthInTexels = 1;
++        tile_shape->DepthInTexels = block_extent.depth;
+ 
+         tile_count = 0;
+ 
+@@ -2146,12 +2213,13 @@ static void d3d12_resource_get_tiling(struct d3d12_device *device, struct d3d12_
+             VkExtent3D mip_extent = d3d12_resource_desc_get_subresource_extent(desc, format, mip_level);
+             unsigned int tile_count_w = align(mip_extent.width, block_extent.width) / block_extent.width;
+             unsigned int tile_count_h = align(mip_extent.height, block_extent.height) / block_extent.height;
++            unsigned int tile_count_d = align(mip_extent.depth, block_extent.depth) / block_extent.depth;
+ 
+             tilings[i].WidthInTiles = tile_count_w;
+             tilings[i].HeightInTiles = tile_count_h;
+-            tilings[i].DepthInTiles = 1;
++            tilings[i].DepthInTiles = tile_count_d;
+             tilings[i].StartTileIndexInOverallResource = tile_count;
+-            tile_count += tile_count_w * tile_count_h;
++            tile_count += tile_count_w * tile_count_h * tile_count_d;
+         }
+ 
+         *total_tile_count = tile_count;
+@@ -4856,6 +4924,51 @@ fail:
+     return hr;
+ }
+ 
++static bool vkd3d_committed_reserved_buffers(void)
++{
++    static int enabled = -1;
++    char value[8];
++
++    if (enabled < 0)
++        enabled = vkd3d_get_env_var("KK_VKD3D_COMMITTED_RESERVED_BUFFERS", value, sizeof(value)) && value[0] == '1';
++    return enabled;
++}
++
++/* Decides, before any format or dimension specific handling, whether a reserved resource is
++ * created as a fully resident committed resource instead:
++ * - The VkDevice has no sparseBinding (KosmicKrisp with KK_SPARSE=0). Tiles cannot be paged at
++ *   all, yet some titles create reserved resources regardless of the reported tier. Every kind
++ *   of resource (buffers, 1D/2D/3D, arrays, MSAA) then takes the committed path, and
++ *   Update/CopyTileMappings on it become no-ops.
++ * - KK_VKD3D_COMMITTED_RESERVED_BUFFERS=1 and the resource is a buffer. Metal can't make a
++ *   texture over a sparse buffer, so typed views of reserved buffers read zero on KosmicKrisp.
++ *   Reserved textures stay sparse.
++ * Unlike real reserved resources, unmapped tiles don't read zero: the committed memory is not
++ * cleared, and all tiles stay resident with no aliasing. */
++static bool d3d12_resource_reserved_wants_committed(struct d3d12_device *device,
++        const D3D12_RESOURCE_DESC1 *desc)
++{
++    bool is_buffer = desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
++
++    if (!device->device_info.features2.features.sparseBinding)
++    {
++        FIXME_ONCE("No sparse binding on this device. Reserved resources are created fully committed, "
++                "so expect higher memory use (dimension %u, width %"PRIu64").\n", desc->Dimension, desc->Width);
++        TRACE("Committed stand-in for reserved resource: dimension %u, %"PRIu64"x%ux%u, format %u, %u levels.\n",
++                desc->Dimension, desc->Width, desc->Height, desc->DepthOrArraySize, desc->Format, desc->MipLevels);
++        return true;
++    }
++
++    if (is_buffer && vkd3d_committed_reserved_buffers())
++    {
++        FIXME_ONCE("KK_VKD3D_COMMITTED_RESERVED_BUFFERS: reserved buffer of %"PRIu64" bytes made committed.\n",
++                desc->Width);
++        return true;
++    }
++
++    return false;
++}
++
+ static HRESULT d3d12_resource_create_reserved_fallback(
+         struct d3d12_device *device,
+         const D3D12_RESOURCE_DESC1 *desc, D3D12_RESOURCE_STATES initial_state,
+@@ -4895,6 +5008,12 @@ HRESULT d3d12_resource_create_reserved(struct d3d12_device *device,
+     struct d3d12_resource *object;
+     HRESULT hr;
+ 
++    if (d3d12_resource_reserved_wants_committed(device, desc))
++    {
++        return d3d12_resource_create_reserved_fallback(device, desc, initial_state,
++                optimized_clear_value, num_castable_formats, castable_formats, resource);
++    }
++
+     if (desc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D)
+     {
+         format = vkd3d_get_format(device, desc->Format, !!(desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL));
+@@ -5256,6 +5375,17 @@ bool vkd3d_create_raw_r32ui_vk_buffer_view(struct d3d12_device *device,
+     return vr == VK_SUCCESS;
+ }
+ 
++/* Byte alignment the device needs for texel buffer view offsets: 1 with single-texel alignment, else a small power
++ * of two (Metal: 16, see vkd3d_init_device_caps) */
++VkDeviceSize vkd3d_texel_buffer_align(const struct d3d12_device *device)
++{
++    const VkPhysicalDeviceVulkan13Properties *props = &device->device_info.vulkan_1_3_properties;
++
++    if (props->storageTexelBufferOffsetSingleTexelAlignment && props->uniformTexelBufferOffsetSingleTexelAlignment)
++        return 1;
++    return max(max(props->storageTexelBufferOffsetAlignmentBytes, props->uniformTexelBufferOffsetAlignmentBytes), 1);
++}
++
+ bool vkd3d_create_vk_buffer_view(struct d3d12_device *device,
+         VkBuffer vk_buffer, const struct vkd3d_format *format,
+         VkDeviceSize offset, VkDeviceSize range, VkBufferUsageFlags2 usage, VkBufferView *vk_view)
+@@ -5271,6 +5401,14 @@ bool vkd3d_create_vk_buffer_view(struct d3d12_device *device,
+         return false;
+     }
+ 
++    /* Undefined behaviour in the driver otherwise; typed views are placed at aligned offsets before this */
++    if (offset & (vkd3d_texel_buffer_align(device) - 1))
++    {
++        ERR("Buffer view offset %#"PRIx64" isn't aligned to %"PRIu64" bytes, as the device needs.\n",
++                offset, vkd3d_texel_buffer_align(device));
++        return false;
++    }
++
+     memset(&view_desc, 0, sizeof(view_desc));
+     view_desc.sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO;
+     view_desc.buffer = vk_buffer;
+@@ -6356,6 +6494,9 @@ static bool vkd3d_buffer_view_get_aligned_view(
+         {
+             FIXME("Application is attempting to use more elements in a typed buffer (%llu) than supported by device (%llu).\n",
+                   (unsigned long long)num_elements, (unsigned long long)max_elements);
++            /* A view over the limit is invalid Vulkan (Metal drivers abort on it): elements past the limit
++             * read as out of bounds instead */
++            num_elements = max_elements;
+             bound_range->element_offset = 0;
+             bound_range->element_count = num_elements;
+         }
+@@ -6382,6 +6523,23 @@ static bool vkd3d_buffer_view_get_aligned_view(
+             first_element = begin_range;
+             num_elements = end_range - begin_range;
+         }
++
++        /* Devices without single-texel alignment (Metal: 16 bytes): start the view at an offset in the VkBuffer
++         * they accept and let the offset buffer skip the extra elements. A misalignment that isn't a whole number
++         * of elements is left to vkd3d_create_vk_buffer_view to refuse. */
++        if (vkd3d_texel_buffer_align(device) > 1)
++        {
++            const VkDeviceSize element_size = format ? vkd3d_format->byte_count : sizeof(uint32_t);
++            const VkDeviceSize misalign = (resource->mem.offset + first_element * element_size) &
++                    (vkd3d_texel_buffer_align(device) - 1);
++
++            if (misalign % element_size == 0 && misalign / element_size <= first_element)
++            {
++                first_element -= misalign / element_size;
++                num_elements = min(num_elements + misalign / element_size, max_elements);
++                bound_range->element_offset += misalign / element_size;
++            }
++        }
+     }
+ 
+     if (!vkd3d_create_buffer_view_for_resource(device, resource, format,
+@@ -8557,9 +8715,13 @@ void d3d12_setup_static_sampler_info(struct d3d12_device *device,
+     if (d3d12_sampler_needs_border_color(desc->AddressU, desc->AddressV, desc->AddressW))
+         sampler_desc->borderColor = vk_static_border_color_from_d3d12(desc->BorderColor);
+ 
+-    if (reduction->reductionMode != VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE &&
+-            device->device_info.vulkan_1_2_features.samplerFilterMinmax)
+-        vk_prepend_struct(sampler_desc, reduction);
++    if (reduction->reductionMode != VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE)
++    {
++        if (device->device_info.vulkan_1_2_features.samplerFilterMinmax)
++            vk_prepend_struct(sampler_desc, reduction);
++        else
++            FIXME_ONCE("Min/max sampler reduction unsupported, using average filtering.\n");
++    }
+ }
+ 
+ HRESULT d3d12_create_static_sampler(struct d3d12_device *device,
+@@ -8708,9 +8870,13 @@ static void d3d12_setup_sampler_info(struct d3d12_device *device,
+         }
+     }
+ 
+-    if (info->reduction_desc.reductionMode != VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE &&
+-            device->device_info.vulkan_1_2_features.samplerFilterMinmax)
+-        vk_prepend_struct(&info->sampler_desc, &info->reduction_desc);
++    if (info->reduction_desc.reductionMode != VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE)
++    {
++        if (device->device_info.vulkan_1_2_features.samplerFilterMinmax)
++            vk_prepend_struct(&info->sampler_desc, &info->reduction_desc);
++        else
++            FIXME_ONCE("Min/max sampler reduction unsupported, using average filtering.\n");
++    }
+ }
+ 
+ static HRESULT d3d12_create_sampler(struct d3d12_device *device,
+@@ -10743,11 +10909,29 @@ HRESULT d3d12_query_heap_resolve_cpu(struct d3d12_query_heap *heap, D3D12_QUERY_
+             VK_QUERY_RESULT_64_BIT));
+ 
+         /* If the GPU is not done, spec says that returned values are undefined,
+-         * so be defensive and memset it. */
++         * so be defensive and zero them. Queries that are available still have
++         * their values (an unwritten query must not hide the written ones), so
++         * read again with availability and only zero the others. */
+         if (vr == VK_NOT_READY)
+         {
++            uint32_t words = query_size / sizeof(uint64_t);
++            uint64_t *tmp = vkd3d_malloc((words + 1) * sizeof(uint64_t) * count);
++
+             memset(data, 0, query_size * count);
+             vr = VK_SUCCESS;
++
++            if (tmp && VK_CALL(vkGetQueryPoolResults(heap->device->vk_device,
++                    heap->vk_query_pool, index, count, (words + 1) * sizeof(uint64_t) * count, tmp,
++                    (words + 1) * sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT)) >= 0)
++            {
++                for (i = 0; i < count; i++)
++                {
++                    if (tmp[i * (words + 1) + words])
++                        memcpy(void_ptr_offset(data, i * query_size), &tmp[i * (words + 1)], query_size);
++                }
++            }
++
++            vkd3d_free(tmp);
+         }
+ 
+         return hresult_from_vk_result(vr);
+@@ -10782,6 +10966,13 @@ HRESULT d3d12_query_heap_create(struct d3d12_device *device, const D3D12_QUERY_H
+     VkResult vr;
+     HRESULT hr;
+ 
++    /* SO statistics pools are transform feedback queries */
++    if (desc->Type == D3D12_QUERY_HEAP_TYPE_SO_STATISTICS && !device->vk_info.EXT_transform_feedback)
++    {
++        FIXME("Stream output query heaps need VK_EXT_transform_feedback.\n");
++        return E_NOTIMPL;
++    }
++
+     if (!(object = vkd3d_calloc(1, sizeof(*object))))
+         return E_OUTOFMEMORY;
+ 
+diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
+index e53970a9f6f4fdeac72ae07efc3223b184f62439..5df7414b5fc83dd67e40f3e80d2262cf05420372 100644
+--- a/libs/vkd3d/swapchain.c
++++ b/libs/vkd3d/swapchain.c
+@@ -308,6 +308,9 @@ struct dxgi_vk_swap_chain
+         DXGI_VK_HDR_METADATA dxgi_hdr_metadata;
+         bool modifies_hdr_metadata;
+         uint64_t begin_frame_time_ns;
++        /* One bit per rejected DXGI color space already reported; the top bit stands for
++         * every value past the defined range (DXGI_COLOR_SPACE_CUSTOM and the like). */
++        uint64_t rejected_color_space_mask;
+     } user;
+ 
+     struct
+@@ -1260,12 +1263,30 @@ static bool dxgi_vk_swap_chain_supports_color_space(struct dxgi_vk_swap_chain *c
+     return ret;
+ }
+ 
++/* Says once per color space and swapchain that the surface lacks it, so a game retrying every
++ * frame can't flood the log. DXVK's dxgi asks CheckColorSpaceSupport before it ever calls
++ * SetColorSpace, so both report. */
++static void dxgi_vk_swap_chain_report_missing_color_space(struct dxgi_vk_swap_chain *chain,
++        DXGI_COLOR_SPACE_TYPE ColorSpace, const char *call)
++{
++    uint64_t bit = 1ull << min((uint32_t)ColorSpace, 63u);
++
++    if (chain->user.rejected_color_space_mask & bit)
++        return;
++    chain->user.rejected_color_space_mask |= bit;
++    WARN("%s(%u): the surface has no format in this color space.%s\n", call, ColorSpace,
++            ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 ? "" :
++            " HDR spaces need DXVK_HDR=1 and a driver offering them.");
++}
++
+ static UINT STDMETHODCALLTYPE dxgi_vk_swap_chain_CheckColorSpaceSupport(IDXGIVkSwapChain2 *iface, DXGI_COLOR_SPACE_TYPE ColorSpace)
+ {
+     struct dxgi_vk_swap_chain *chain = impl_from_IDXGIVkSwapChain(iface);
+     UINT support_flags = 0;
+     if (dxgi_vk_swap_chain_supports_color_space(chain, ColorSpace))
+         support_flags |= DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT;
++    else
++        dxgi_vk_swap_chain_report_missing_color_space(chain, ColorSpace, "CheckColorSpaceSupport");
+     TRACE("iface %p, ColorSpace %u, SupportFlags #%x.\n", iface, ColorSpace, support_flags);
+     return support_flags;
+ }
+@@ -1275,7 +1296,10 @@ static HRESULT STDMETHODCALLTYPE dxgi_vk_swap_chain_SetColorSpace(IDXGIVkSwapCha
+     struct dxgi_vk_swap_chain *chain = impl_from_IDXGIVkSwapChain(iface);
+     TRACE("iface %p, ColorSpace %u.\n", iface, ColorSpace);
+     if (!dxgi_vk_swap_chain_supports_color_space(chain, ColorSpace))
++    {
++        dxgi_vk_swap_chain_report_missing_color_space(chain, ColorSpace, "SetColorSpace1");
+         return E_INVALIDARG;
++    }
+ 
+     chain->user.dxgi_color_space_type = ColorSpace;
+     chain->user.modifies_hdr_metadata = true;
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+index 802448591c2339643fff4db4f473a2cc82ea0847..f2f51b8f3c152d687d9c10d82bb0d81407cf192b 100644
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -1537,6 +1537,8 @@ void d3d12_desc_create_uav_heap(vkd3d_cpu_descriptor_va_t descriptor, struct d3d
+ void d3d12_desc_create_sampler_heap(vkd3d_cpu_descriptor_va_t sampler,
+         struct d3d12_device *device, const D3D12_SAMPLER_DESC2 *desc);
+ 
++/* Byte alignment texel buffer view offsets need: 1 with single-texel alignment */
++VkDeviceSize vkd3d_texel_buffer_align(const struct d3d12_device *device);
+ bool vkd3d_create_vk_buffer_view(struct d3d12_device *device,
+         VkBuffer vk_buffer, const struct vkd3d_format *format,
+         VkDeviceSize offset, VkDeviceSize range, VkBufferUsageFlags2 usage, VkBufferView *vk_view);
+@@ -6927,6 +6929,7 @@ static inline unsigned int vkd3d_compute_workgroup_count(unsigned int thread_cou
+ VkCompareOp vk_compare_op_from_d3d12(D3D12_COMPARISON_FUNC op);
+ VkSampleCountFlagBits vk_samples_from_dxgi_sample_desc(const DXGI_SAMPLE_DESC *desc);
+ VkSampleCountFlagBits vk_samples_from_sample_count(unsigned int sample_count);
++void vkd3d_set_supported_sample_counts(VkSampleCountFlags counts);
+ 
+ bool is_valid_feature_level(D3D_FEATURE_LEVEL feature_level);
+ 

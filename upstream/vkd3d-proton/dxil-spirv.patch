@@ -1,0 +1,18 @@
+diff --git a/opcodes/dxil/dxil_buffer.cpp b/opcodes/dxil/dxil_buffer.cpp
+index d10cc82d..347ad589 100644
+--- a/opcodes/dxil/dxil_buffer.cpp
++++ b/opcodes/dxil/dxil_buffer.cpp
+@@ -327,6 +327,13 @@ bool raw_access_structured_can_vectorize(
+ 		// Mostly relevant for vec3 here, where the binding alignment is smaller than element size divider.
+ 		if (element_size > alignment)
+ 			return false;
++
++		// The offset buffer carries (first_element * stride) % ssbo_alignment, which is only guaranteed to be
++		// a multiple of the lowest power of two in stride. A vectorized access shifts it down by the element
++		// alignment, so a larger alignment drops the remainder (e.g. stride 20, uint4 at 16-byte SSBO alignment).
++		unsigned stride_alignment = stride & -int(stride);
++		if (alignment > stride_alignment)
++			return false;
+ 	}
+ 
+ 	RawBufferAccessSplit split = {};

@@ -1,0 +1,28 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(location = 0) rayPayloadEXT Payload payload;
+layout(location = 0) callableDataEXT float callData;
+layout(set = 0, binding = 0) uniform accelerationStructureEXT tlas;
+layout(set = 0, binding = 1) buffer Results { Payload results[]; };
+layout(shaderRecordEXT, std430) buffer RaygenRecord { uint value; } raygenRecord;
+void main() {
+  uint i = gl_LaunchIDEXT.x;
+  vec3 origins[5] = vec3[](vec3(0, 0, -5), vec3(3, 3, -5), vec3(4.5, 2.5, -5), vec3(0, 0, 5), vec3(0, 0, -5));
+  vec3 dirs[5] = vec3[](vec3(0, 0, 1), vec3(0, 0, 1), vec3(0, 0, 1), vec3(0, 0, -1), vec3(0, 0, 1));
+  uint masks[5] = uint[](0xf0u, 0xffu, 0xffu, 0xf0u, 0xf0u);
+  uint flags[5] = uint[](gl_RayFlagsNoneEXT, gl_RayFlagsNoneEXT, gl_RayFlagsNoneEXT, gl_RayFlagsNoOpaqueEXT, gl_RayFlagsNoneEXT);
+  payload.a = vec4(-9.0);
+  payload.b = vec4(-9.0);
+  payload.c = vec4(0.0);
+  if (i == 4) {
+    callData = 21.0;
+    executeCallableEXT(0, 0);
+    payload.c.x = callData;
+    payload.c.z = 1.0;
+  }
+  traceRayEXT(tlas, flags[i], masks[i], 0, 1, 0, origins[i], 0.0, dirs[i], 100.0, 0);
+  results[i] = payload;
+  results[i].c.x += float(raygenRecord.value);
+}

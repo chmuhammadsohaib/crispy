@@ -1,0 +1,14 @@
+#version 460
+// tangentDecodeTest: DOOM: The Dark Ages' 16-bit unorm tangent decode, z = sqrt(1 - x^2 - y^2) with
+// x = u / 65535 * 2 - 1, unclamped; see tangentDecodeTest.c
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer In { uvec2 u[]; } inp;
+layout(std430, binding = 1) writeonly buffer Out { vec4 r[]; } outp;
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  uvec2 u = inp.u[i];
+  float x = float(u.x) / 65535.0 * 2.0 - 1.0;
+  float y = float(u.y) / 65535.0 * 2.0 - 1.0;
+  float z = sqrt(1.0 - x * x - y * y);
+  outp.r[i] = vec4(x, y, z, 1.0 - x * x - y * y);
+}

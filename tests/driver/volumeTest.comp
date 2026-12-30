@@ -1,0 +1,31 @@
+#version 460
+// volumeTest: writes a 3D image through its 3D or its 2D-array view, then reads it back through the 3D storage view,
+// the 2D-array storage view and a sampled 3D view. See volumeTest.c.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(binding = 0, rgba16f) uniform image3D volume;
+layout(binding = 1, rgba16f) uniform image2DArray slices;
+layout(binding = 2) uniform sampler3D sampledVolume;
+layout(std430, binding = 3) buffer Out { vec4 results[]; };
+layout(push_constant) uniform Push { uint mode; uint width, height, depth; } pc;
+
+vec4 pattern(ivec3 p) {
+  return vec4(float(p.x) / 64.0, float(p.y) / 64.0, float(p.z) / 32.0, float((p.x * 7 + p.y * 3 + p.z) & 15) / 16.0);
+}
+
+void main() {
+  ivec3 p = ivec3(gl_GlobalInvocationID.xy, gl_GlobalInvocationID.z);
+  if (p.x >= int(pc.width) || p.y >= int(pc.height)) return;
+  for (int z = 0; z < int(pc.depth); z++) {
+    ivec3 q = ivec3(p.xy, z);
+    if (pc.mode == 0u) {
+      imageStore(volume, q, pattern(q));
+    } else if (pc.mode == 1u) {
+      imageStore(slices, q, pattern(q));
+    } else {
+      uint index = ((uint(z) * pc.height + uint(q.y)) * pc.width + uint(q.x)) * 3u;
+      results[index + 0u] = imageLoad(volume, q);
+      results[index + 1u] = pc.mode == 2u ? imageLoad(slices, q) : vec4(0);
+      results[index + 2u] = texelFetch(sampledVolume, q, 0);
+    }
+  }
+}

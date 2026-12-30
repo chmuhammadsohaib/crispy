@@ -1,0 +1,11 @@
+#version 460
+// icbStressTest: the draw counts written on the GPU, as a culling pass does, different every frame
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) buffer Counts { uint counts[]; };
+layout(push_constant) uniform Push { uint frame; };
+void main() {
+  uint c = gl_GlobalInvocationID.x;
+  uint h = (frame * 2654435761u) ^ (c * 40503u + 7u);
+  h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
+  counts[c] = h % 72u;
+}
