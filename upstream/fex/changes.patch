@@ -4512,6 +4512,61 @@ index 007d4989258a70a6f1d35dd0a51db081aa12179e..99906532c80b1aafefb5af539e0761f2
  
  static inline bool HandleJITGuardPage(FEXCore::Core::InternalThreadState* Thread, void* Address, uint64_t* GPRs, __uint128_t* FPRs, uint64_t* PC) {
    if (IsAddressInJITGuardPage(Thread->JITGuardPage, reinterpret_cast<uintptr_t>(Address))) {
+diff --git a/Source/Windows/Common/Module.h b/Source/Windows/Common/Module.h
+index 2076e1f6fc1d3097688d42e7087e0b66773d2031..91f3264b4396aa167d5ceb77fff866f277c1fcc3 100644
+--- a/Source/Windows/Common/Module.h
++++ b/Source/Windows/Common/Module.h
+@@ -6,6 +6,22 @@
+ #include <winternl.h>
+ 
+ namespace FEX::Windows {
++// The ANSI form of a path, without RtlUnicodeStringToAnsiString's allocation from the process heap: FEX asks for a mapped
++// image's path with ThreadCreationMutex held, and a thread that grows the heap holds the heap's lock while its memory
++// notification waits for ThreadCreationMutex.
++inline fextl::string PathToAnsi(const UNICODE_STRING& PathW) {
++  DWORD Size {};
++  if (RtlUnicodeToMultiByteSize(&Size, PathW.Buffer, PathW.Length)) {
++    return {};
++  }
++  fextl::string Path(Size, '\0');
++  if (RtlUnicodeToMultiByteN(Path.data(), Size, &Size, PathW.Buffer, PathW.Length)) {
++    return {};
++  }
++  Path.resize(Size);
++  return Path;
++}
++
+ inline fextl::string GetExecutableFilePath() {
+   std::array<WCHAR, PATH_MAX> Buf;
+   UNICODE_STRING PathW {.Length = 0, .MaximumLength = Buf.size() * sizeof(WCHAR), .Buffer = Buf.data()};
+@@ -14,12 +30,7 @@ inline fextl::string GetExecutableFilePath() {
+     return {};
+   }
+ 
+-  STRING PathA;
+-  RtlUnicodeStringToAnsiString(&PathA, &PathW, TRUE);
+-  fextl::string Path(PathA.Buffer);
+-  RtlFreeAnsiString(&PathA);
+-
+-  return Path;
++  return PathToAnsi(PathW);
+ }
+ 
+ inline fextl::string GetSectionFilePath(uint64_t Address) {
+@@ -32,12 +43,7 @@ inline fextl::string GetSectionFilePath(uint64_t Address) {
+     return {};
+   }
+ 
+-  STRING PathA;
+-  RtlUnicodeStringToAnsiString(&PathA, &Buffer.Info.SectionFileName, TRUE);
+-  fextl::string Path(PathA.Buffer);
+-  RtlFreeAnsiString(&PathA);
+-
+-  return Path;
++  return PathToAnsi(Buffer.Info.SectionFileName);
+ }
+ 
+ inline std::string_view BaseName(std::string_view Path) {
 diff --git a/Source/Windows/Common/TSOHandlerConfig.h b/Source/Windows/Common/TSOHandlerConfig.h
 index f63478d792dc7f1774f7cf15ee05c95d13e459c8..236fa0ef681b70aecfc18dbe4f534dc93b1f6222 100644
 --- a/Source/Windows/Common/TSOHandlerConfig.h
