@@ -1242,7 +1242,7 @@ index aa77d8a0cc24a2df5ccc338a59e639b5927a24c4..06745b8036b2c41638baedc61c1e4793
  
      if (!virtual_handle_fault( data, &rec, (void *)SP_sig(sigcontext) )) return;
 diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
-index a6e44853cb529638802025b477105cd7b05b46ff..8bcf28734763c8a2707031fd94ee666ed8fbdc73 100644
+index a6e44853cb529638802025b477105cd7b05b46ff..48080bcec954f0e55902d1a38238a34894633f3e 100644
 --- a/dlls/ntdll/unix/sync.c
 +++ b/dlls/ntdll/unix/sync.c
 @@ -71,6 +71,7 @@
@@ -1379,6 +1379,29 @@ index a6e44853cb529638802025b477105cd7b05b46ff..8bcf28734763c8a2707031fd94ee666e
      }
  
      release_inproc_sync( wait_sync );
+@@ -2459,6 +2532,22 @@ NTSTATUS WINAPI NtDelayExecution( BOOLEAN alertable, const LARGE_INTEGER *timeou
+             NtQuerySystemTime( &now );
+             diff = (when - now.QuadPart + 9) / 10;
+             if (diff <= 0) break;
++#ifdef __APPLE__
++            {
++                /* macOS coalesces the timeout of select() by the thread's latency QoS, and the server derives
++                 * that from the thread's priority: a thread below normal priority that asked for 5 ms slept
++                 * 30 to 45, one at normal priority 6 to 7. On Windows a sleep does not depend on the priority.
++                 * A wait on an address that nobody wakes ends on time for every thread. */
++                LONG never_woken = 0;
++                struct timespec ts;
++
++                ts.tv_sec  = diff / 1000000;
++                ts.tv_nsec = (diff % 1000000) * 1000;
++                if (futex_wait( &never_woken, 0, &ts ) != -1) continue;  /* woken for nothing: sleep the rest */
++                if (errno == ETIMEDOUT) break;
++                if (errno == EINTR) continue;
++            }
++#endif
+             tv.tv_sec  = diff / 1000000;
+             tv.tv_usec = diff % 1000000;
+             if (select( 0, NULL, NULL, NULL, &tv ) != -1) break;
 diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
 index aaae9a2fd8eb745bfd41ab87809e7d97ee4e3b7c..83144453cef694c2e243b3c2848970ced9848c60 100644
 --- a/dlls/ntdll/unix/system.c
