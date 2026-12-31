@@ -4,7 +4,8 @@
 #   ./run.sh [test...]        every test, or only those named
 #
 # They check what an x86 emulator must get right: code that changes itself, traps, memory ordering, 4 KB protections,
-# suspended threads, SSE flags, and Wine's msync. A test passes when it exits 0. Logs: build/tests/emulation/<test>.log.
+# suspended threads, SSE flags, Wine's msync, and that a sleep lasts the time asked at every thread priority.
+# A test passes when it exits 0. Logs: build/tests/emulation/<test>.log.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="${CRISPY_ROOT:-$HOME/Library/Crispy}"
