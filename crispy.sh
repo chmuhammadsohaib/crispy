@@ -1936,7 +1936,7 @@ d3d12GameEnv() {
   # draws green light on its rivers that its NVIDIA path doesn't. It also offers DLSS (crispier-ngx through vkd3d-proton's
   # interop). KK_D3D12_DLSS=0 reports Apple.
   if [ "${KK_D3D12_DLSS:-1}" = 1 ]; then
-    export DXVK_CONFIG="dxgi.customVendorId=10de;dxgi.customDeviceId=2786;dxgi.customDeviceDesc=NVIDIA GeForce RTX 4070${DXVK_CONFIG:+;$DXVK_CONFIG}"
+    export DXVK_CONFIG="dxgi.customVendorId=10de;dxgi.customDeviceId=2786;dxgi.customDeviceDesc=\"NVIDIA GeForce RTX 4070\"${DXVK_CONFIG:+;$DXVK_CONFIG}"
     note "D3D12 DLSS: DXGI reports an NVIDIA GeForce RTX 4070 (MetalFX through crispier-ngx)"
     # A D3D12 game with Streamline (Forza Horizon 6) finds that GPU through NVAPI too, or Streamline turns DLSS off:
     # the NVAPI stub presents it (NVAPI_STUB_GPU=0 turns it off). Games without Streamline (Red Dead Redemption 2)
@@ -1978,12 +1978,15 @@ launcherGames() {
 }
 
 # FEX's code buffer mapped twice (FEX_JITDUALMAPPING, off in FEX by default): one view runs, another is written, so new
-# code doesn't flip pages between writable and executable. noent mode turns it on: with it, the Rockstar launcher's
-# 28 s launch validation takes 16.5 s as in full mode, and 23 s to a timeout without. The running view is a mapped
-# file, which macOS with SIP on may refuse, killing the program: so a small x86_64 program tries it first, once per
-# loader, FEX and boot (the result is with the exec checks). A FEX_JITDUALMAPPING set for the run wins.
+# code doesn't flip pages between writable and executable, two faults and two mprotects each time. Every mode needs it:
+# a game whose protection keeps rewriting code stops for 50 ms about once a second without it (Forza Horizon 6: 57
+# stutters in its one-minute benchmark, 0 with it), and in noent mode the Rockstar launcher's 28 s launch validation
+# takes 16.5 s with it and 23 s to a timeout without. The running view is a mapped file, which macOS with SIP on may
+# refuse, killing the program: so unless SIP is off (full mode) a small x86_64 program tries it first, once per loader,
+# FEX and boot (the result is with the exec checks). A FEX_JITDUALMAPPING set for the run wins.
 jitDualMapping() {
-  [ "$mode" = noent ] && [ -z "${FEX_JITDUALMAPPING:-}" ] || return 0
+  [ -z "${FEX_JITDUALMAPPING:-}" ] || return 0
+  if [ "$mode" = full ]; then export FEX_JITDUALMAPPING=1; return 0; fi
   local try="$root/tests/hello-x86_64.exe" hash boot status=""
   boot="$(bootId)"
   hash="$(cat "$runLoader" "$install/lib/wine/aarch64-windows/libarm64ecfex.dll" "$install/lib/wine/aarch64-unix/ntdll.so" \
@@ -2122,7 +2125,7 @@ cmdRun() {
     export WINE_GPU_FROM_VULKAN="${WINE_GPU_FROM_VULKAN:-1}"
     note "D3D11/D3D10 through DXVK on Crispier"
     if [ "${KK_D3D12_DLSS:-1}" = 1 ]; then
-      export DXVK_CONFIG="dxgi.customVendorId=10de;dxgi.customDeviceId=2786;dxgi.customDeviceDesc=NVIDIA GeForce RTX 4070${DXVK_CONFIG:+;$DXVK_CONFIG}"
+      export DXVK_CONFIG="dxgi.customVendorId=10de;dxgi.customDeviceId=2786;dxgi.customDeviceDesc=\"NVIDIA GeForce RTX 4070\"${DXVK_CONFIG:+;$DXVK_CONFIG}"
       note "DXGI reports an NVIDIA GeForce RTX 4070 (DLSS through crispier-ngx)"
     fi
   elif [ "${KK_LAUNCHER:-0}" = 1 ] && [ -n "$(launcherGames "$1")" ]; then

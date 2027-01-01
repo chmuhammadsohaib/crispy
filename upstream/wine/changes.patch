@@ -1242,7 +1242,7 @@ index aa77d8a0cc24a2df5ccc338a59e639b5927a24c4..06745b8036b2c41638baedc61c1e4793
  
      if (!virtual_handle_fault( data, &rec, (void *)SP_sig(sigcontext) )) return;
 diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
-index a6e44853cb529638802025b477105cd7b05b46ff..8bcf28734763c8a2707031fd94ee666ed8fbdc73 100644
+index a6e44853cb529638802025b477105cd7b05b46ff..48080bcec954f0e55902d1a38238a34894633f3e 100644
 --- a/dlls/ntdll/unix/sync.c
 +++ b/dlls/ntdll/unix/sync.c
 @@ -71,6 +71,7 @@
@@ -1379,6 +1379,29 @@ index a6e44853cb529638802025b477105cd7b05b46ff..8bcf28734763c8a2707031fd94ee666e
      }
  
      release_inproc_sync( wait_sync );
+@@ -2459,6 +2532,22 @@ NTSTATUS WINAPI NtDelayExecution( BOOLEAN alertable, const LARGE_INTEGER *timeou
+             NtQuerySystemTime( &now );
+             diff = (when - now.QuadPart + 9) / 10;
+             if (diff <= 0) break;
++#ifdef __APPLE__
++            {
++                /* macOS coalesces the timeout of select() by the thread's latency QoS, and the server derives
++                 * that from the thread's priority: a thread below normal priority that asked for 5 ms slept
++                 * 30 to 45, one at normal priority 6 to 7. On Windows a sleep does not depend on the priority.
++                 * A wait on an address that nobody wakes ends on time for every thread. */
++                LONG never_woken = 0;
++                struct timespec ts;
++
++                ts.tv_sec  = diff / 1000000;
++                ts.tv_nsec = (diff % 1000000) * 1000;
++                if (futex_wait( &never_woken, 0, &ts ) != -1) continue;  /* woken for nothing: sleep the rest */
++                if (errno == ETIMEDOUT) break;
++                if (errno == EINTR) continue;
++            }
++#endif
+             tv.tv_sec  = diff / 1000000;
+             tv.tv_usec = diff % 1000000;
+             if (select( 0, NULL, NULL, NULL, &tv ) != -1) break;
 diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
 index aaae9a2fd8eb745bfd41ab87809e7d97ee4e3b7c..83144453cef694c2e243b3c2848970ced9848c60 100644
 --- a/dlls/ntdll/unix/system.c
@@ -3396,10 +3419,26 @@ index 80961c9ee2003598d252ba0ac69b880b192cb61a..bf2f5dbacb0aa0be011acc34ccc371a7
  
  #define SPY_MAX_WINE_DRIVER_MSGNUM (WM_WINE_SETCURSOR - WM_WINE_CLIPCURSOR)
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index c57add4567466ac07bd7e00d871fc43df24e2ba4..80b9a7f23f6daebbf3d4738dcf06c3d5a5c7926e 100644
+index c57add4567466ac07bd7e00d871fc43df24e2ba4..0cf32211b38056c9901f80b7bfabc6198975b589 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
-@@ -1140,6 +1140,11 @@ static BOOL read_gpu_from_registry( struct gpu *gpu )
+@@ -163,7 +163,14 @@ static struct list sources = LIST_INIT(sources);
+ static struct list monitors = LIST_INIT(monitors);
+ static INT64 last_query_display_time;
+ static UINT64 monitor_update_serial;
+-static pthread_mutex_t display_lock = PTHREAD_MUTEX_INITIALIZER;
++/* Taken again by the thread that holds it: the display driver is called with it held (apply_display_settings)
++ * and may ask for a metric before it returns. winemac.drv answers window queries of its main thread while it
++ * waits for that thread, and such a query reads the monitor rectangles. */
++#ifndef PTHREAD_RECURSIVE_MUTEX_INITIALIZER
++#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP
++#endif
++static pthread_mutex_t display_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
++static unsigned int display_lock_depth; /* lock_display_devices() calls of the thread that holds display_lock */
+ 
+ BOOL emulate_modeset = FALSE;
+ BOOL decorated_mode = TRUE;
+@@ -1140,6 +1147,11 @@ static BOOL read_gpu_from_registry( struct gpu *gpu )
  
  static const char* driver_vendor_to_version( UINT16 vendor )
  {
@@ -3411,7 +3450,7 @@ index c57add4567466ac07bd7e00d871fc43df24e2ba4..80b9a7f23f6daebbf3d4738dcf06c3d5
      /* The last seven digits are the driver number. */
      switch (vendor)
      {
-@@ -1649,7 +1654,9 @@ static BOOL write_gpu_to_registry( const struct gpu *gpu, const struct pci_id *p
+@@ -1649,7 +1661,9 @@ static BOOL write_gpu_to_registry( const struct gpu *gpu, const struct pci_id *p
      set_reg_value( hkey, dac_typeW, REG_SZ, ramdacW, sizeof(ramdacW) );
  
      set_reg_value( hkey, qw_memory_sizeW, REG_QWORD, &memory_size, sizeof(memory_size) );
@@ -3422,7 +3461,7 @@ index c57add4567466ac07bd7e00d871fc43df24e2ba4..80b9a7f23f6daebbf3d4738dcf06c3d5
      set_reg_value( hkey, memory_sizeW, REG_DWORD, &value, sizeof(value) );
  
      set_reg_ascii_value( hkey, "DriverVersion", driver_vendor_to_version( pci->vendor ) );
-@@ -1743,7 +1750,9 @@ static void add_gpu( const char *name, const struct pci_id *pci_id, const GUID *
+@@ -1743,7 +1757,9 @@ static void add_gpu( const char *name, const struct pci_id *pci_id, const GUID *
      struct gpu_info *vulkan_gpu = NULL, *opengl_gpu = NULL;
      ULONGLONG memory = 0;
      struct gpu *gpu;
@@ -3433,7 +3472,7 @@ index c57add4567466ac07bd7e00d871fc43df24e2ba4..80b9a7f23f6daebbf3d4738dcf06c3d5
      HKEY hkey, subkey;
      DWORD len;
  
-@@ -1774,6 +1783,26 @@ static void add_gpu( const char *name, const struct pci_id *pci_id, const GUID *
+@@ -1774,6 +1790,26 @@ static void add_gpu( const char *name, const struct pci_id *pci_id, const GUID *
      if (!pci_id->vendor && !pci_id->device && vulkan_gpu) pci_id = &vulkan_gpu->pci_id;
      if (!pci_id->vendor && !pci_id->device && opengl_gpu) pci_id = &opengl_gpu->pci_id;
  
@@ -3460,7 +3499,33 @@ index c57add4567466ac07bd7e00d871fc43df24e2ba4..80b9a7f23f6daebbf3d4738dcf06c3d5
      name = gpu_device_name( pci_id->vendor, pci_id->device, name );
      if (!strcmp( name, "Wine Adapter" ) && vulkan_gpu) name = vulkan_gpu->name;
      if (!strcmp( name, "Wine Adapter" ) && opengl_gpu) name = opengl_gpu->name;
-@@ -4612,7 +4641,13 @@ BOOL WINAPI NtUserEnumDisplaySettings( UNICODE_STRING *device, DWORD index, DEVM
+@@ -2890,6 +2926,9 @@ static BOOL lock_display_devices( BOOL force )
+ 
+     pthread_mutex_lock( &display_lock );
+ 
++    /* a call from inside the lock: the caller above is using the lists, they stay as they are */
++    if (display_lock_depth++) return TRUE;
++
+     serial = get_monitor_update_serial();
+     if (!force && monitor_update_serial >= serial) return TRUE;
+ 
+@@ -2918,6 +2957,7 @@ static BOOL lock_display_devices( BOOL force )
+     if (!ret)
+     {
+         ERR( "Failed to read display config.\n" );
++        display_lock_depth--;
+         pthread_mutex_unlock( &display_lock );
+     }
+     return ret;
+@@ -2925,6 +2965,7 @@ static BOOL lock_display_devices( BOOL force )
+ 
+ static void unlock_display_devices(void)
+ {
++    display_lock_depth--;
+     pthread_mutex_unlock( &display_lock );
+ }
+ 
+@@ -4612,7 +4653,13 @@ BOOL WINAPI NtUserEnumDisplaySettings( UNICODE_STRING *device, DWORD index, DEVM
      if (index == ENUM_REGISTRY_SETTINGS) ret = source_get_registry_settings( source, devmode );
      else if (index == ENUM_CURRENT_SETTINGS) ret = source_get_current_settings( source, devmode );
      else if (index == WINE_ENUM_PHYSICAL_SETTINGS) ret = FALSE;

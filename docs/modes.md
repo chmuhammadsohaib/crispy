@@ -47,7 +47,7 @@ more than 256 times in 10 ms is opened for 50 ms, unless it holds code.
 |---|---|---|
 | `WINE_EXACT_WP` | `1` | `0`: no exact 4 KB protection. `2`: writes to no-access 4 KB pages fault too (slow with Wine Mono) |
 | `WINE_EXACT_WP_RATE` | `256` | Emulated writes in 10 ms before a page is opened; `<n>,<ms>` also sets for how long; `0`: never |
-| `FEX_JITDUALMAPPING` | tested at the first run | `1`: FEX writes its translated code through one mapping and runs it from another, which starts large programs faster |
+| `FEX_JITDUALMAPPING` | on with SIP off, tested at the first run otherwise | `1`: FEX writes its translated code through one mapping and runs it from another. Without it games that keep rewriting their code stutter, and large programs start more slowly |
 
 Reads of no-access 4 KB pages never fault, and emulated exclusive stores compare values, so they don't notice a value that
 changed and changed back.
