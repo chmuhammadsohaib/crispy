@@ -1936,7 +1936,7 @@ d3d12GameEnv() {
   # draws green light on its rivers that its NVIDIA path doesn't. It also offers DLSS (crispier-ngx through vkd3d-proton's
   # interop). KK_D3D12_DLSS=0 reports Apple.
   if [ "${KK_D3D12_DLSS:-1}" = 1 ]; then
-    export DXVK_CONFIG="dxgi.customVendorId=10de;dxgi.customDeviceId=2786;dxgi.customDeviceDesc=NVIDIA GeForce RTX 4070${DXVK_CONFIG:+;$DXVK_CONFIG}"
+    export DXVK_CONFIG="dxgi.customVendorId=10de;dxgi.customDeviceId=2786;dxgi.customDeviceDesc=\"NVIDIA GeForce RTX 4070\"${DXVK_CONFIG:+;$DXVK_CONFIG}"
     note "D3D12 DLSS: DXGI reports an NVIDIA GeForce RTX 4070 (MetalFX through crispier-ngx)"
     # A D3D12 game with Streamline (Forza Horizon 6) finds that GPU through NVAPI too, or Streamline turns DLSS off:
     # the NVAPI stub presents it (NVAPI_STUB_GPU=0 turns it off). Games without Streamline (Red Dead Redemption 2)
@@ -2122,7 +2122,7 @@ cmdRun() {
     export WINE_GPU_FROM_VULKAN="${WINE_GPU_FROM_VULKAN:-1}"
     note "D3D11/D3D10 through DXVK on Crispier"
     if [ "${KK_D3D12_DLSS:-1}" = 1 ]; then
-      export DXVK_CONFIG="dxgi.customVendorId=10de;dxgi.customDeviceId=2786;dxgi.customDeviceDesc=NVIDIA GeForce RTX 4070${DXVK_CONFIG:+;$DXVK_CONFIG}"
+      export DXVK_CONFIG="dxgi.customVendorId=10de;dxgi.customDeviceId=2786;dxgi.customDeviceDesc=\"NVIDIA GeForce RTX 4070\"${DXVK_CONFIG:+;$DXVK_CONFIG}"
       note "DXGI reports an NVIDIA GeForce RTX 4070 (DLSS through crispier-ngx)"
     fi
   elif [ "${KK_LAUNCHER:-0}" = 1 ] && [ -n "$(launcherGames "$1")" ]; then
