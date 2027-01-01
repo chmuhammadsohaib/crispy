@@ -16,7 +16,7 @@ code is far slower.
 
 | Option | Default | Use |
 |---|---|---|
-| `JITDualMapping` | off (`crispy.sh` turns it on after a test) | Windows: map the JIT code buffer twice, executed through a read+execute view and written through a read+write view, instead of one read+write+execute mapping (macOS refuses writable and executable pages under Wine; one mapping flips pages between the two on faults). Falls back to one mapping if the views can't be mapped |
+| `JITDualMapping` | off (`crispy.sh` turns it on: always with SIP off, after a test otherwise) | Windows: map the JIT code buffer twice, executed through a read+execute view and written through a read+write view, instead of one read+write+execute mapping (macOS refuses writable and executable pages under Wine; one mapping flips pages between the two on faults). Falls back to one mapping if the views can't be mapped |
 | `JITCodeBufferMaxMB` | `512` | Largest JIT code buffer in MB. When it fills, every translation is dropped and rebuilt (a stall); programs that keep generating code stall less often with a bigger one. Blocks more than 128 MB apart link through a literal |
 | `DirectExceptionDispatch` | on | ARM64EC: raise first-chance guest exceptions (ud2, invalid instructions, int3, access violations in translated code) by building the dispatcher frame on the guest stack and entering `KiUserExceptionDispatcher` directly instead of an `NtRaiseException` system call. Second-chance exceptions and debugged processes still use the system call |
 | `LoopSuspendChecks` | on | Windows: check the suspend doorbell at every decoded block of a compiled unit, not only at its entry, so a thread looping inside one unit suspends at once |

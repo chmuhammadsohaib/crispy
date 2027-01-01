@@ -1978,12 +1978,15 @@ launcherGames() {
 }
 
 # FEX's code buffer mapped twice (FEX_JITDUALMAPPING, off in FEX by default): one view runs, another is written, so new
-# code doesn't flip pages between writable and executable. noent mode turns it on: with it, the Rockstar launcher's
-# 28 s launch validation takes 16.5 s as in full mode, and 23 s to a timeout without. The running view is a mapped
-# file, which macOS with SIP on may refuse, killing the program: so a small x86_64 program tries it first, once per
-# loader, FEX and boot (the result is with the exec checks). A FEX_JITDUALMAPPING set for the run wins.
+# code doesn't flip pages between writable and executable, two faults and two mprotects each time. Every mode needs it:
+# a game whose protection keeps rewriting code stops for 50 ms about once a second without it (Forza Horizon 6: 57
+# stutters in its one-minute benchmark, 0 with it), and in noent mode the Rockstar launcher's 28 s launch validation
+# takes 16.5 s with it and 23 s to a timeout without. The running view is a mapped file, which macOS with SIP on may
+# refuse, killing the program: so unless SIP is off (full mode) a small x86_64 program tries it first, once per loader,
+# FEX and boot (the result is with the exec checks). A FEX_JITDUALMAPPING set for the run wins.
 jitDualMapping() {
-  [ "$mode" = noent ] && [ -z "${FEX_JITDUALMAPPING:-}" ] || return 0
+  [ -z "${FEX_JITDUALMAPPING:-}" ] || return 0
+  if [ "$mode" = full ]; then export FEX_JITDUALMAPPING=1; return 0; fi
   local try="$root/tests/hello-x86_64.exe" hash boot status=""
   boot="$(bootId)"
   hash="$(cat "$runLoader" "$install/lib/wine/aarch64-windows/libarm64ecfex.dll" "$install/lib/wine/aarch64-unix/ntdll.so" \
